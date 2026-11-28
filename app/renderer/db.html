@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>训练数据库 · 墨引</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="db.css">
+</head>
+<body class="db-body">
+<div class="db-app">
+  <header class="db-head">
+    <div class="db-title">
+      <div class="logo small"><svg viewBox="0 0 24 24"><use href="#i-database"/></svg></div>
+      <div>
+        <h1>训练数据库</h1>
+        <p>导入素材 → AI 分析归类 → 建立索引 → 供创作时检索</p>
+      </div>
+    </div>
+    <div class="db-actions">
+      <div class="search-box">
+        <svg viewBox="0 0 24 24"><use href="#i-search"/></svg>
+        <input id="searchInput" placeholder="检索素材片段（BM25）">
+      </div>
+      <button class="btn ghost" id="btnImport"><svg viewBox="0 0 24 24"><use href="#i-upload"/></svg>导入素材</button>
+      <button class="btn ghost" id="btnAnalyzeAll"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg>AI 全量分析</button>
+      <button class="btn primary" id="btnReindex"><svg viewBox="0 0 24 24"><use href="#i-refresh"/></svg>重建索引</button>
+    </div>
+  </header>
+
+  <div class="db-main">
+    <aside class="db-tree">
+      <div class="tree-head">题材分类</div>
+      <div class="tree-list" id="treeList"></div>
+      <div class="tree-head">标签</div>
+      <div class="tag-cloud" id="tagCloud"></div>
+    </aside>
+
+    <section class="db-list">
+      <div class="list-head">
+        <span id="listTitle">全部素材</span>
+        <span class="muted" id="listMeta"></span>
+      </div>
+      <div class="doc-list" id="docList"></div>
+      <div class="empty-cta" id="emptyCta">
+        <div class="ec-card">
+          <svg viewBox="0 0 24 24"><use href="#i-database"/></svg>
+          <h3>把素材变成写作资产</h3>
+          <p>导入小说片段、章节草稿或对标作品节选（txt / md），系统会自动分段、判定题材、提炼标签并建立 BM25 索引。</p>
+          <div class="ec-actions">
+            <button class="btn primary" id="btnImport2">选择文件导入</button>
+            <button class="btn ghost" id="btnSamples">载入示例素材</button>
+          </div>
+        </div>
+      </div>
+      <div class="drop-hint" id="dropHint">
+        <svg viewBox="0 0 24 24"><use href="#i-download"/></svg>
+        <p>把 txt / md 素材拖到这里，自动分析并归类入库</p>
+      </div>
+    </section>
+
+    <aside class="db-detail" id="detailPane">
+      <div class="detail-empty" id="detailEmpty">
+        <svg viewBox="0 0 24 24"><use href="#i-layers"/></svg>
+        <p>选择左侧素材查看 AI 分析结果</p>
+      </div>
+      <div class="detail-body" id="detailBody" hidden></div>
+    </aside>
+  </div>
+
+  <footer class="db-foot">
+    <div class="progress slim"><div class="progress-bar" id="dbBar"></div></div>
+    <span id="dbStatus">就绪</span>
+  </footer>
+</div>
+<div class="toast-wrap" id="toastWrap"></div>
+</body>
+<script src="icons.js"></script>
+<script src="db.js"></script>
+</html>

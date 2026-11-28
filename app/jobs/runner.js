@@ -1,0 +1,208 @@
+'use strict';
+const { EventEmitter } = require('events');
+const { newId, sleep, countWords } = require('../util/core.js');
+
+class JobRunner extends EventEmitter {
+  constructor(deps) {
+    super();
+    this.deps = deps;
+    this.jobs = new Map();
+    this.queue = [];
+    this.running = false;
+    this.current = null;
+  }
+
+  create(spec) {
+    const job = {
+      id: newId('job'),
+      type: spec.type || 'autopilot',
+      projectId: spec.projectId,
+      status: 'queued',
+      createdAt: Date.now(),
+      startedAt: 0,
+      finishedAt: 0,
+      percent: 0,
+      stage: '排队中',
+      detail: '',
+      logs: [],
+      spec: spec,
+      result: null,
+      error: null,
+    };
+    this.jobs.set(job.id, job);
+    this.queue.push(job.id);
+    this.emit('update', this.serialize(job));
+    this.pump();
+    return job;
+  }
+
+  serialize(job) {
+    return {
+      id: job.id, type: job.type, projectId: job.projectId, status: job.status,
+      percent: job.percent, stage: job.stage, detail: job.detail,
+      startedAt: job.startedAt, finishedAt: job.finishedAt,
+      logs: job.logs.slice(-120), error: job.error, result: job.result,
+    };
+  }
+
+  list() { return Array.from(this.jobs.values()).map(j => this.serialize(j)); }
+  get(id) { return this.jobs.get(id); }
+
+  cancel(id) {
+    const job = this.jobs.get(id);
+    if (!job) return false;
+    job.cancelRequested = true;
+    if (this.current === job.id) {
+      job.stage = '正在停止…';
+      this.emit('update', this.serialize(job));
+    }
+    return true;
+  }
+
+  log(job, text, level) {
+    job.logs.push({ t: Date.now(), text: text, level: level || 'info' });
+    if (job.logs.length > 400) job.logs.shift();
+    this.emit('update', this.serialize(job));
+  }
+
+  update(job, patch) {
+    Object.assign(job, patch);
+    this.emit('update', this.serialize(job));
+  }
+
+  async pump() {
+    if (this.running) return;
+    const nextId = this.queue.shift();
+    if (!nextId) return;
+    const job = this.jobs.get(nextId);
+    if (!job) return this.pump();
+    this.running = true;
+    this.current = job.id;
+    job.status = 'running';
+    job.startedAt = Date.now();
+    this.emit('update', this.serialize(job));
+    try {
+      const result = await this.execute(job);
+      job.status = job.cancelRequested ? 'cancelled' : 'done';
+      job.result = result;
+      job.percent = 100;
+      job.stage = job.cancelRequested ? '已取消' : '已完成';
+    } catch (e) {
+      job.status = 'failed';
+      job.error = e.message;
+      job.stage = '失败：' + e.message;
+      if (this.deps.logger) this.deps.logger.error('job', e.message);
+    } finally {
+      job.finishedAt = Date.now();
+      this.running = false;
+      this.current = null;
+      this.emit('update', this.serialize(job));
+      setTimeout(() => this.pump(), 50);
+    }
+  }
+
+  isCanceled(job) { return !!job.cancelRequested; }
+
+  async execute(job) {
+    const spec = job.spec;
+    const { writer, publisher, projects, settings, ai } = this.deps;
+    const project = projects.get(spec.projectId);
+    if (!project) throw new Error('作品不存在');
+    const onEvent = (e) => this.handleEvent(job, e);
+    const abort = { aborted: false, addEventListener: () => {} };
+    const check = () => { if (job.cancelRequested) throw new Error('任务已取消'); };
+    const chaptersPerRun = spec.chaptersPerRun || project.run.chaptersPerRun || 3;
+
+    if (job.type === 'plan') {
+      this.update(job, { stage: '生成设定与大纲', percent: 5 });
+      const r = await writer.planBook(spec.projectId, { direction: spec.direction, chapters: spec.outlineCount || 12, onEvent });
+      this.update(job, { stage: '设定完成', percent: 100 });
+      return { meta: r.meta, outline: r.outline.length };
+    }
+
+    if (job.type === 'write') {
+      this.update(job, { stage: 'AI 创作中', percent: 2 });
+      const list = await writer.writeChapters(spec.projectId, { count: chaptersPerRun, targetWords: spec.targetWords, onEvent });
+      return { chapters: list.map(c => ({ index: c.index, words: c.words })) };
+    }
+
+    if (job.type === 'publish') {
+      this.update(job, { stage: '准备发布', percent: 2 });
+      const drv = await this.deps.getDriver(spec.projectId, spec.platform, onEvent);
+      const fresh = projects.get(spec.projectId);
+      let pending = fresh.chapters.filter(c => c.content && c.status !== 'published');
+      if (spec.onlyIndex) pending = pending.filter(c => c.index === spec.onlyIndex);
+      pending = pending.slice(0, spec.chaptersPerRun || 99);
+      if (!pending.length) throw new Error('没有待发布的章节');
+      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: { aborted: false }, fillMeta: !!spec.fillMeta, speed: spec.typingSpeed || 1 });
+      return { published: res };
+    }
+
+    // autopilot：设定 → 写作 → 发布，循环直到满足自定义章节数量
+    const total = spec.chaptersPerRun || chaptersPerRun;
+    const batch = Math.min(spec.batchSize || 1, total);
+    this.update(job, { stage: '开始自动创作', percent: 1 });
+    if (!project.meta.title || !project.outline.length) {
+      onEvent({ type: 'phase', phase: 'plan', text: '先生成作品设定与大纲' });
+      await writer.planBook(spec.projectId, { direction: spec.direction, chapters: 12, onEvent });
+    }
+    let written = 0, published = 0;
+    let drv = null;
+    while (written < total) {
+      check();
+      const n = Math.min(batch, total - written);
+      const p0 = (written / total) * 100;
+      this.update(job, { stage: 'AI 写作 ' + (written + 1) + '-' + (written + n) + ' 章', percent: p0 });
+      const list = await writer.writeChapters(spec.projectId, { count: n, targetWords: spec.targetWords, onEvent });
+      written += list.length;
+      this.update(job, { percent: ((written / total) * 100) * 0.55 });
+      if (spec.autoPublish) {
+        check();
+        if (!drv) {
+          this.update(job, { stage: '打开作者后台', percent: p0 + 2 });
+          drv = await this.deps.getDriver(spec.projectId, spec.platform, onEvent);
+        }
+        const fresh = projects.get(spec.projectId);
+        const pending = fresh.chapters.filter(c => c.content && c.status !== 'published' && list.some(l => l.index === c.index));
+        if (pending.length) {
+          const res = await publisher.run({
+            project: fresh, chapters: pending, driver: drv, onEvent,
+            signal: { aborted: false }, fillMeta: published === 0 && spec.fillBookMeta !== false,
+            speed: spec.typingSpeed || 1,
+          });
+          published += res.filter(r => r.ok).length;
+        }
+      }
+      this.update(job, { percent: Math.min(99, (written / total) * 100), detail: '已完成 ' + written + '/' + total + ' 章' });
+    }
+    return { written: written, published: published };
+  }
+
+  handleEvent(job, e) {
+    if (!e) return;
+    if (e.type === 'chapter:start') {
+      job.stage = 'AI 正在写第 ' + e.index + ' 章';
+      this.emit('update', this.serialize({ ...job }));
+    } else if (e.type === 'chapter:delta') {
+      job.detail = '第' + e.index + '章 ' + e.chars + ' 字';
+    } else if (e.type === 'chapter:done') {
+      job.detail = '第' + e.index + '章完成（' + e.words + ' 字）';
+    } else if (e.type === 'typing') {
+      job.stage = '真人打字模拟：第' + e.index + '章 ' + e.percent.toFixed(0) + '%';
+      job.percent = Math.min(100, e.percent);
+    } else if (e.type === 'phase') {
+      job.stage = e.text;
+    } else if (e.type === 'error') {
+      job.logs.push({ t: Date.now(), text: '错误：' + e.text, level: 'error' });
+    } else if (e.type === 'warn') {
+      job.logs.push({ t: Date.now(), text: e.text, level: 'warn' });
+    } else if (e.type === 'need-login') {
+      job.stage = '等待登录';
+      job.logs.push({ t: Date.now(), text: e.text, level: 'warn' });
+    }
+    this.emit('job:event', { jobId: job.id, event: e });
+    this.emit('update', this.serialize(job));
+  }
+}
+
+module.exports = { JobRunner };

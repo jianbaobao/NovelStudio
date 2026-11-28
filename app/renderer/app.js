@@ -1,0 +1,904 @@
+'use strict';
+
+const $ = (sel, root) => (root || document).querySelector(sel);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+const state = {
+  settings: null,
+  projects: [],
+  project: null,
+  chapterIndex: null,
+  job: null,
+  jobId: null,
+  browser: { tabs: [], activeId: null, visible: false },
+  init: null,
+  sites: {},
+  siteKey: 'fanqie',
+  dirty: false,
+  providers: [],
+  presets: null,
+  providerId: 'deepseek',
+};
+
+function toast(text, kind) {
+  const wrap = $('#toastWrap');
+  const el = document.createElement('div');
+  el.className = 'toast ' + (kind || '');
+  el.textContent = text;
+  wrap.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateY(8px)'; }, 2600);
+  setTimeout(() => el.remove(), 3050);
+}
+
+async function invoke(channel, payload) {
+  const res = await window.api.invoke(channel, payload);
+  if (!res || res.ok === false) throw new Error((res && res.error) || '调用失败');
+  return res.data;
+}
+
+/* ---------------- 布局自适应 ---------------- */
+let boundsRaf = 0;
+function syncBrowserBounds() {
+  const pane = $('#browserPane');
+  const host = $('#browserHost');
+  const open = pane && pane.offsetParent !== null;
+  if (!open) {
+    window.api.invoke('browser:bounds', { x: 0, y: 0, width: 0, height: 0 });
+    window.api.invoke('browser:visible', false);
+    return;
+  }
+  const r = host.getBoundingClientRect();
+  window.api.invoke('browser:bounds', { x: r.left, y: r.top, width: r.width, height: r.height });
+  window.api.invoke('browser:visible', true);
+}
+function scheduleBounds() {
+  if (boundsRaf) return;
+  boundsRaf = requestAnimationFrame(() => { boundsRaf = 0; syncBrowserBounds(); });
+}
+
+function applyLayout() {
+  const ws = $('#workspace');
+  const open = document.body.classList.contains('browser-open');
+  ws.classList.toggle('browser-open', open);
+  $('#bpEmpty').style.display = state.browser.tabs.length ? 'none' : 'flex';
+  scheduleBounds();
+}
+
+function setBrowserOpen(open) {
+  document.body.classList.toggle('browser-open', !!open);
+  applyLayout();
+}
+
+/* ---------------- 视图切换 ---------------- */
+function switchView(name) {
+  $$('.view').forEach(v => { v.hidden = v.id !== 'view-' + name; });
+  $$('.rail-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  state.settings && (state.settings.ui.lastView = name);
+  scheduleBounds();
+}
+
+/* ---------------- 项目 ---------------- */
+function renderProjects() {
+  const pop = $('#projectPop');
+  pop.innerHTML = '';
+  if (!state.projects.length) {
+    pop.innerHTML = '<div class="picker-item"><span class="muted">还没有作品，先新建一个</span></div>';
+  }
+  state.projects.forEach(p => {
+    const item = document.createElement('div');
+    item.className = 'picker-item' + (state.project && p.id === state.project.id ? ' active' : '');
+    item.innerHTML = '<div><div>' + escapeHtml(p.title || p.name) + '</div><div class="pi-meta">' +
+      (p.chapters || 0) + ' 章 · ' + (p.words || 0) + ' 字 · ' + formatTime(p.updatedAt) + '</div></div>' +
+      (p.published ? '<span class="chip-status ok">' + p.published + ' 已发</span>' : '');
+    item.onclick = () => { pop.classList.remove('open'); selectProject(p.id); };
+    pop.appendChild(item);
+  });
+  const sep = document.createElement('div');
+  sep.className = 'picker-sep';
+  pop.appendChild(sep);
+  const add = document.createElement('div');
+  add.className = 'picker-item';
+  add.innerHTML = '<span>＋ 新建作品</span><span class="pi-meta">Ctrl+N</span>';
+  add.onclick = () => { pop.classList.remove('open'); newProjectDialog(); };
+  pop.appendChild(add);
+  $('#projectName').textContent = state.project ? (state.project.meta.title || state.project.name) : '未选择作品';
+}
+
+function formatTime(t) {
+  if (!t) return '—';
+  const d = new Date(t);
+  const diff = Date.now() - t;
+  if (diff < 3600e3) return Math.max(1, Math.round(diff / 60000)) + ' 分钟前';
+  if (diff < 86400e3) return Math.round(diff / 3600e3) + ' 小时前';
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+function escapeHtml(s) {
+  return String(s === undefined || s === null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+async function selectProject(id) {
+  const p = await invoke('project:get', id);
+  if (!p) return;
+  state.project = p;
+  state.chapterIndex = p.chapters.length ? p.chapters[0].index : null;
+  renderProjects();
+  renderProject();
+  await invoke('settings:set', { ui: { lastProjectId: id } });
+}
+
+async function newProjectDialog() {
+  const name = await promptModal('新建作品', '输入作品名称（可稍后由 AI 生成书名）', '我的新书');
+  if (!name) return;
+  const p = await invoke('project:create', { name: name });
+  state.projects = await invoke('project:list');
+  await selectProject(p.id);
+  toast('已创建作品：' + name, 'ok');
+}
+
+function promptModal(title, hint, def) {
+  return new Promise(resolve => {
+    const mask = $('#modalMask');
+    const modal = $('#modal');
+    modal.innerHTML = '<h3>' + escapeHtml(title) + '</h3>' +
+      '<div class="field"><label>' + escapeHtml(hint) + '</label><input class="input" id="modalInput" value="' + escapeHtml(def || '') + '"></div>' +
+      '<div class="row-actions"><button class="btn ghost" id="modalCancel">取消</button><button class="btn primary" id="modalOk">确定</button></div>';
+    mask.hidden = false;
+    const input = $('#modalInput');
+    input.focus(); input.select();
+    const done = (v) => { mask.hidden = true; resolve(v); };
+    $('#modalOk').onclick = () => done(input.value.trim());
+    $('#modalCancel').onclick = () => done(null);
+    input.onkeydown = (e) => { if (e.key === 'Enter') done(input.value.trim()); if (e.key === 'Escape') done(null); };
+  });
+}
+
+/* ---------------- 渲染项目内容 ---------------- */
+function renderProject() {
+  const p = state.project;
+  if (!p) return;
+  $('#direction').value = p.direction || '';
+  $('#chaptersPerRun').value = p.run.chaptersPerRun || 3;
+  $('#targetWords').value = String(p.run.targetWordsPerChapter || 2600);
+  $('#platform').value = p.run.platform || 'mock';
+  $('#autoPublish').checked = !!p.run.autoPublish;
+
+  $('#metaTitle').value = p.meta.title || '';
+  $('#metaGenre').value = p.meta.genre || '';
+  $('#metaTags').value = (p.meta.tags || []).join(',');
+  $('#metaSynopsis').value = p.meta.synopsis || '';
+  $('#pName').value = (p.meta.protagonist && p.meta.protagonist.name) || '';
+  $('#pIdentity').value = (p.meta.protagonist && p.meta.protagonist.identity) || '';
+  $('#pPersonality').value = (p.meta.protagonist && p.meta.protagonist.personality) || '';
+  $('#pGoal').value = (p.meta.protagonist && p.meta.protagonist.goal) || '';
+  $('#metaGolden').value = p.meta.goldenFinger || '';
+  $('#metaTone').value = p.meta.tone || '';
+  $('#metaWorld').value = p.meta.worldview || '';
+  renderOutline();
+  renderChapters();
+  $('#sbProject').textContent = (p.meta.title || p.name) + ' · ' + p.chapters.length + ' 章';
+}
+
+function renderOutline() {
+  const p = state.project;
+  const box = $('#outlineList');
+  if (!p || !p.outline.length) { box.innerHTML = '<div class="muted">还没有大纲，点击「生成设定与大纲」。</div>'; $('#outlineCount').textContent = ''; return; }
+  $('#outlineCount').textContent = p.outline.length + ' 章已规划';
+  box.innerHTML = p.outline.map(o =>
+    '<div class="outline-item"><div class="outline-idx">#' + o.index + '</div><div class="outline-body"><b>' + escapeHtml(o.title) + '</b>' +
+    '<span>目标：' + escapeHtml(o.goal || '—') + '｜冲突：' + escapeHtml(o.conflict || '—') + '｜钩子：' + escapeHtml(o.hook || '—') + '</span></div></div>'
+  ).join('');
+}
+
+function renderChapters() {
+  const p = state.project;
+  const list = $('#chapterList');
+  const q = (($('#chapterSearch') || {}).value || '').trim().toLowerCase();
+  if (!p || !p.chapters.length) {
+    list.innerHTML = '<div class="muted" style="padding:8px">还没有章节</div>';
+    $('#chapterTitle').value = ''; $('#chapterBody').value = ''; $('#chapterWords').textContent = '0 字';
+    return;
+  }
+  if (state.chapterIndex == null) state.chapterIndex = p.chapters[0].index;
+  const visible = q
+    ? p.chapters.filter(c => (c.title || '').toLowerCase().indexOf(q) >= 0 || (c.content || '').toLowerCase().indexOf(q) >= 0)
+    : p.chapters;
+  if (!visible.length) {
+    list.innerHTML = '<div class="muted" style="padding:8px">没有匹配「' + escapeHtml(q) + '」的章节</div>';
+    return;
+  }
+  list.innerHTML = visible.map(c => {
+    const statusMap = { draft: ['草稿', ''], written: ['已写', ''], published: ['已发布', 'ok'], failed: ['失败', 'fail'] };
+    const s = statusMap[c.status] || ['草稿', ''];
+    return '<div class="chapter-item' + (c.index === state.chapterIndex ? ' active' : '') + '" data-index="' + c.index + '">' +
+      '<div class="ci-title">第' + c.index + '章 ' + escapeHtml(String(c.title || '').replace(/^\s*第[0-9一二三四五六七八九十百千]+章[\s　:：、.·-]*/, '') || '未命名') + '</div>' +
+      '<div class="ci-meta"><span>' + (c.words || 0) + ' 字</span><span class="chip-status ' + s[1] + '">' + s[0] + '</span></div></div>';
+  }).join('');
+  $$('.chapter-item', list).forEach(el => {
+    el.onclick = async () => {
+      if (state.dirty) await saveChapter(true);
+      state.chapterIndex = Number(el.dataset.index);
+      renderChapters();
+    };
+  });
+  const cur = p.chapters.find(c => c.index === state.chapterIndex);
+  if (cur) {
+    $('#chapterTitle').value = cur.title || '';
+    $('#chapterBody').value = cur.content || '';
+    $('#chapterWords').textContent = (cur.content || '').replace(/\s/g, '').length + ' 字';
+    const st = $('#chapterStatus');
+    st.textContent = cur.status === 'published' ? '已发布' : (cur.status === 'failed' ? '发布失败' : '草稿');
+    st.className = 'chip-status ' + (cur.status === 'published' ? 'ok' : (cur.status === 'failed' ? 'fail' : ''));
+  }
+}
+
+/* ---------------- 任务 ---------------- */
+function jobPayload(type, extra) {
+  const p = state.project;
+  if (!p) { toast('请先选择或新建作品', 'err'); return null; }
+  const count = Number($('#chaptersPerRun').value) || 1;
+  const targetWords = Number($('#targetWords').value) || 2600;
+  const platform = $('#platform').value;
+  const autoPublish = $('#autoPublish').checked;
+  const batchMode = ($('#batchMode') && $('#batchMode').value) || 'each';
+  const spec = Object.assign({
+    type: type,
+    projectId: p.id,
+    chaptersPerRun: type === 'publish' ? Math.max(1, count) : count,
+    batchSize: batchMode === 'batch' ? count : 1,
+    targetWords: targetWords,
+    platform: platform,
+    autoPublish: autoPublish,
+    fillBookMeta: true,
+    typingSpeed: state.settings ? (state.settings.typing.speed || 1) : 1,
+    direction: $('#direction').value,
+  }, extra || {});
+  // 创作台参数写回项目：否则任务过程中的 refreshProject() → renderProject()
+  // 会把「章节数 / 自动上架」重置成项目里的旧值，用户刚改的参数看起来像没生效
+  p.run = Object.assign({}, p.run, {
+    chaptersPerRun: spec.chaptersPerRun,
+    targetWordsPerChapter: targetWords,
+    platform: platform,
+    autoPublish: autoPublish,
+  });
+  invoke('project:update', { id: p.id, patch: { run: p.run } }).catch(() => {});
+  return spec;
+}
+
+async function startJob(spec) {
+  if (!spec) return;
+  $('#btnStop').disabled = false;
+  $('#livePreview').textContent = '';
+  $('#statusDot').classList.add('busy');
+  $('#jobHint').textContent = '任务进行中';
+  try {
+    const job = await invoke('job:create', spec);
+    state.jobId = job.id;
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function onJobUpdate(job) {
+  if (!job) return;
+  if (state.jobId && job.id !== state.jobId) return;
+  state.job = job;
+  $('#jobBar').style.width = (job.percent || 0) + '%';
+  $('#jobStage').textContent = job.stage || '空闲';
+  $('#jobHint').textContent = job.status === 'running' ? '进行中' : (job.status === 'done' ? '已完成' : (job.status === 'failed' ? '失败' : '等待'));
+  if (job.status !== 'running') {
+    $('#btnStop').disabled = true;
+    $('#statusDot').classList.remove('busy');
+    $('#jobEta').textContent = '';
+  }
+  if (job.status === 'done') toast('任务完成', 'ok');
+  if (job.status === 'failed') toast('任务失败：' + (job.error || ''), 'err');
+  if (job.status === 'running') {
+    $('#statusText').textContent = job.stage || '运行中';
+    $('#statusDot').classList.add('busy');
+  }
+}
+
+function onJobEvent(evt) {
+  const e = evt.event;
+  if (!e) return;
+  if (e.type === 'chapter:delta') {
+    const box = $('#livePreview');
+    box.textContent = '第' + e.index + '章 · ' + e.chars + ' 字\n\n' + e.text;
+    box.scrollTop = box.scrollHeight;
+  } else if (e.type === 'chapter:done') {
+    toast('第' + e.index + '章生成完成（' + e.words + ' 字）', 'ok');
+    refreshProject();
+  } else if (e.type === 'typing') {
+    $('#jobEta').textContent = '第' + e.index + '章 ' + e.percent.toFixed(0) + '% · 预计剩余 ' + Math.max(1, Math.round(e.etaMs / 1000)) + 's';
+  } else if (e.type === 'need-login') {
+    toast(e.text, 'err');
+    setBrowserOpen(true);
+  } else if (e.type === 'error') {
+    toast('失败：' + e.text + (e.screenshot ? '（已留存截图）' : ''), 'err');
+    if (e.screenshot) appendShotChip(e.screenshot, e.index);
+  } else if (e.type === 'chapter:begin') {
+    $('#statusText').textContent = '开始发布第 ' + e.index + ' 章';
+  }
+}
+
+async function refreshProject() {
+  if (!state.project) return;
+  const p = await invoke('project:get', state.project.id);
+  if (p) { state.project = p; renderProject(); }
+  state.projects = await invoke('project:list');
+  renderProjects();
+}
+
+/* ---------------- 设置 ---------------- */
+function fillSettings() {
+  const s = state.settings;
+  if (!s) return;
+  state.providers = (s.ai.providers && s.ai.providers.length) ? s.ai.providers.map(function (p) { return Object.assign({}, p); }) : [];
+  state.providerId = s.ai.provider || (state.providers[0] || {}).id || 'deepseek';
+  renderProviders();
+  $('#aiEngine').value = s.engine;
+  $('#aiTemp').value = s.ai.temperature;
+  $('#aiTokens').value = s.ai.maxTokens;
+  $('#tyBase').value = s.typing.baseDelayMs;
+  $('#tyJitter').value = s.typing.jitterMs;
+  $('#tyPunct').value = s.typing.punctuationPauseMs;
+  $('#tyPara').value = s.typing.paragraphPauseMs;
+  $('#tyMistake').value = s.typing.mistakeRate;
+  $('#tySpeed').value = s.typing.speed || 1;
+  $('#pubRetry').value = s.publish.retry;
+  $('#pubGap').value = s.publish.chapterGapMs;
+  $('#pubStop').value = String(s.publish.stopOnError);
+  $('#dataDir').textContent = state.init ? state.init.dataDir : '—';
+  $('#useRefs').checked = s.writing.useTrainingRefs !== false;
+  updateEngineBadge();
+}
+
+function currentProvider() {
+  if (!state.providers || !state.providers.length) return null;
+  return state.providers.find(function (p) { return p.id === state.providerId; }) || state.providers[0];
+}
+
+function updateEngineBadge() {
+  const badge = $('#engineBadge');
+  const s = state.settings;
+  if (!s) return;
+  const cur = currentProvider();
+  const key = (cur && cur.apiKey) || s.ai.apiKey || '';
+  const isApi = s.engine !== 'offline' && !!String(key).trim();
+  badge.classList.toggle('offline', !isApi);
+  const label = isApi ? ('API · ' + ((cur && cur.model) || s.ai.model)) : '离线引擎';
+  badge.innerHTML = '<svg viewBox="0 0 24 24"><use href="#i-cpu"/></svg><span>' + escapeHtml(label) + '</span>';
+}
+
+async function saveSettings() {
+  const patch = {
+    engine: $('#aiEngine').value,
+    ai: {
+      provider: state.providerId,
+      providers: state.providers,
+      baseUrl: (currentProvider() || {}).baseUrl || '',
+      model: (currentProvider() || {}).model || '',
+      apiKey: (currentProvider() || {}).apiKey || '',
+      temperature: Number($('#aiTemp').value) || 1.1,
+      maxTokens: Number($('#aiTokens').value) || 8000,
+    },
+    typing: {
+      baseDelayMs: Number($('#tyBase').value) || 46,
+      jitterMs: Number($('#tyJitter').value) || 34,
+      punctuationPauseMs: Number($('#tyPunct').value) || 210,
+      paragraphPauseMs: Number($('#tyPara').value) || 620,
+      mistakeRate: Number($('#tyMistake').value) || 0,
+      speed: Number($('#tySpeed').value) || 1,
+    },
+    publish: {
+      retry: Number($('#pubRetry').value) || 0,
+      chapterGapMs: Number($('#pubGap').value) || 2000,
+      stopOnError: $('#pubStop').value === 'true',
+    },
+    writing: { useTrainingRefs: $('#useRefs').checked },
+  };
+  state.settings = await invoke('settings:set', patch);
+  updateEngineBadge();
+  toast('设置已保存', 'ok');
+}
+
+/* ---------------- 浏览器 ---------------- */
+function renderTabs() {
+  const strip = $('#tabStrip');
+  const b = state.browser;
+  strip.innerHTML = '';
+  (b.tabs || []).forEach(t => {
+    const el = document.createElement('div');
+    el.className = 'bp-tab' + (t.id === b.activeId ? ' active' : '');
+    el.innerHTML = '<span>' + escapeHtml(t.title || '新标签页') + '</span>';
+    const x = document.createElement('div');
+    x.className = 'x';
+    x.innerHTML = '<svg viewBox="0 0 24 24"><use href="#i-x"/></svg>';
+    x.onclick = (e) => { e.stopPropagation(); invoke('browser:close', t.id); };
+    el.appendChild(x);
+    el.onclick = () => invoke('browser:activate', t.id);
+    strip.appendChild(el);
+  });
+  if (!b.tabs || !b.tabs.length) {
+    strip.innerHTML = '<div class="bp-tab active"><span>空白页</span></div>';
+  }
+  $('#bpEmpty').style.display = (b.tabs && b.tabs.length) ? 'none' : 'flex';
+  const active = (b.tabs || []).find(t => t.id === b.activeId);
+  if (active && document.activeElement !== $('#urlInput')) $('#urlInput').value = active.url || '';
+}
+
+function onBrowserState(s) {
+  state.browser = s;
+  renderTabs();
+}
+
+async function openSite(site, path) {
+  setBrowserOpen(true);
+  await invoke('browser:open', { site: site, path: path || '/' });
+  setTimeout(scheduleBounds, 60);
+}
+
+/* ---------------- 数据面板 ---------------- */
+async function renderDbStats() {
+  try {
+    const st = await invoke('db:stats');
+    const docs = await invoke('db:list');
+    const cats = Object.keys(st.categories || {}).length;
+    $('#dbStats').innerHTML = [
+      ['素材文档', st.docs || 0, '篇'],
+      ['素材字数', ((st.chars || 0) / 10000).toFixed(1), '万字'],
+      ['归类题材', cats, '类'],
+      ['索引片段', 'BM25', ''],
+    ].map(x => '<div class="stat"><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '<small>' + x[2] + '</small></div></div>').join('');
+    $('#recentDocs').innerHTML = docs.slice(0, 5).map(d =>
+      '<div class="dm"><span>' + escapeHtml(d.name) + '</span><span class="muted">' + escapeHtml(d.category) + ' · ' + d.chars + ' 字</span></div>'
+    ).join('') || '<div class="muted">还没有导入素材，打开训练数据库导入。</div>';
+  } catch (e) { /* ignore */ }
+}
+
+/* ---------------- AI 服务商 ---------------- */
+async function loadPresets() {
+  if (state.presets) return state.presets;
+  try { state.presets = await invoke('ai:presets'); } catch (e) { state.presets = []; }
+  return state.presets;
+}
+
+function currentProvider() {
+  if (!state.providers || !state.providers.length) return null;
+  return state.providers.find(function (p) { return p.id === state.providerId; }) || state.providers[0];
+}
+
+function renderProviders() {
+  const sel = $('#aiProviderSelect');
+  if (!sel) return;
+  if (!state.providers || !state.providers.length) state.providers = [];
+  sel.innerHTML = state.providers.map(function (p) {
+    return '<option value="' + escapeHtml(p.id) + '"' + (p.id === state.providerId ? ' selected' : '') + '>' +
+      escapeHtml((p.name || p.id) + (p.apiKey ? '' : ' · 未配置 Key')) + '</option>';
+  }).join('');
+  const cur = currentProvider();
+  if (!cur) return;
+  $('#aiName').value = cur.name || '';
+  $('#aiProtocol').value = cur.protocol || 'openai';
+  $('#aiBase').value = cur.baseUrl || '';
+  $('#aiModel').value = cur.model || '';
+  $('#aiKey').value = cur.apiKey || '';
+  renderModelChips(cur);
+}
+
+function renderModelChips(cur) {
+  const preset = (state.presets || []).find(function (p) { return p.id === (cur.preset || cur.id); });
+  const box = $('#aiModelChips');
+  const dl = $('#aiModelList');
+  const models = (preset && preset.models) || [];
+  if (dl) dl.innerHTML = models.map(function (m) { return '<option value="' + escapeHtml(m) + '">'; }).join('');
+  if (!box) return;
+  box.innerHTML = models.length
+    ? models.map(function (m) { return '<button class="model-chip" data-model="' + escapeHtml(m) + '">' + escapeHtml(m) + '</button>'; }).join('')
+    : '<span class="hint">' + escapeHtml((preset && preset.note) || '填 Base URL 与模型名即可，任何 OpenAI 兼容服务都能用') + '</span>';
+  $$('.model-chip', box).forEach(function (b) {
+    b.onclick = function () { $('#aiModel').value = b.dataset.model; patchCurrentProvider(); };
+  });
+}
+
+function patchCurrentProvider() {
+  const cur = currentProvider();
+  if (!cur) return;
+  cur.name = $('#aiName').value.trim();
+  cur.protocol = $('#aiProtocol').value;
+  cur.baseUrl = $('#aiBase').value.trim();
+  cur.model = $('#aiModel').value.trim();
+  cur.apiKey = $('#aiKey').value.trim();
+  updateEngineBadge();
+  const sel = $('#aiProviderSelect');
+  if (sel) {
+    const opt = sel.querySelector('option[value="' + cur.id + '"]');
+    if (opt) opt.textContent = (cur.name || cur.id) + (cur.apiKey ? '' : ' · 未配置 Key');
+  }
+}
+
+async function addProvider() {
+  const presets = await loadPresets();
+  const mask = $('#modalMask');
+  const modal = $('#modal');
+  modal.innerHTML = '<h3>新增 AI 服务商</h3>' +
+    '<div class="field"><label>选择预设（可稍后改成任意 OpenAI 兼容端点）</label>' +
+    '<select class="input" id="presetSel">' + presets.map(function (p) {
+      return '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.name) + (p.note ? ' · ' + escapeHtml(p.note) : '') + '</option>';
+    }).join('') + '</select></div>' +
+    '<div class="row-actions"><button class="btn ghost" id="mCancel">取消</button><button class="btn primary" id="mOk">添加</button></div>';
+  mask.hidden = false;
+  $('#mCancel').onclick = function () { mask.hidden = true; };
+  $('#mOk').onclick = function () {
+    const id = $('#presetSel').value;
+    const preset = presets.find(function (p) { return p.id === id; }) || presets[presets.length - 1];
+    let nid = preset.id;
+    let k = 2;
+    while (state.providers.some(function (p) { return p.id === nid; })) { nid = preset.id + '_' + (k++); }
+    const p = { id: nid, preset: preset.id, name: preset.name, protocol: preset.protocol, baseUrl: preset.baseUrl, apiKey: '', model: (preset.models && preset.models[0]) || '' };
+    state.providers.push(p);
+    state.providerId = p.id;
+    mask.hidden = true;
+    renderProviders();
+    updateEngineBadge();
+    toast('已添加「' + preset.name + '」，填好 Key 后点「保存设置」', 'ok');
+  };
+}
+
+function removeProvider() {
+  if (state.providers.length <= 1) { toast('至少保留一个服务商', 'err'); return; }
+  const cur = currentProvider();
+  state.providers = state.providers.filter(function (p) { return p.id !== cur.id; });
+  state.providerId = state.providers[0].id;
+  renderProviders();
+  updateEngineBadge();
+  toast('已删除「' + (cur.name || cur.id) + '」', 'ok');
+}
+
+async function testProvider() {
+  const cur = currentProvider();
+  if (!cur) return;
+  patchCurrentProvider();
+  const out = $('#aiTestResult');
+  out.className = 'hint';
+  out.textContent = '测试中…';
+  try {
+    const r = await invoke('ai:test', { provider: cur });
+    out.className = 'hint ok';
+    out.textContent = '✓ ' + (r.provider || cur.name) + ' · ' + r.model + ' · ' + r.ms + 'ms · 回复「' + r.reply + '」';
+  } catch (e) {
+    out.className = 'hint err';
+    out.textContent = '✗ ' + e.message;
+  }
+}
+
+/* ---------------- 平台与选择器 ---------------- */
+const SEL_FIELDS = [
+  ['bookName', '书名'],
+  ['synopsis', '简介'],
+  ['protagonist', '主角'],
+  ['tags', '标签'],
+  ['submitBook', '提交作品'],
+  ['chapterTitle', '章节名'],
+  ['content', '正文编辑区'],
+  ['newChapterBtn', '新建章节'],
+  ['saveBtn', '保存草稿'],
+  ['publishBtn', '发布按钮'],
+];
+
+async function renderSitePanel() {
+  try { state.sites = await invoke('site:state'); } catch (e) { state.sites = {}; }
+  const cfg = (state.sites && state.sites[state.siteKey]) || {};
+  $('#siteName').value = cfg.name || '';
+  $('#siteBase').value = cfg.baseUrl || '';
+  $('#siteLogin').value = cfg.loginPath || '';
+  $('#siteWorkbench').value = cfg.workbenchPath || '';
+  const sels = cfg.selectors || {};
+  const table = $('#selTable');
+  table.innerHTML = SEL_FIELDS.map(function (f) {
+    const kind = f[0], label = f[1];
+    const val = sels[kind] || (kind === 'content' ? (sels.chapterContent || '') : '') || '';
+    return '<div class="sel-row' + (val ? ' ok' : '') + '" data-kind="' + kind + '">' +
+      '<span class="sr-label">' + label + '</span>' +
+      '<input id="sel-' + kind + '" placeholder="留空=启发式定位" value="' + escapeHtml(val) + '">' +
+      '<button class="mini-btn rec" data-act="rec">录制</button>' +
+      '<button class="mini-btn" data-act="test">测试</button>' +
+    '</div>';
+  }).join('');
+  $$('#selTable .sel-row').forEach(function (row) {
+    const kind = row.dataset.kind;
+    row.querySelector('[data-act="rec"]').onclick = function () { recordSelector(kind); };
+    row.querySelector('[data-act="test"]').onclick = function () { testSelector(kind, false); };
+    row.querySelector('input').onchange = function () { saveSiteCfg(true); };
+  });
+  $('#siteHint').textContent = cfg.selectors && Object.keys(cfg.selectors).filter(function (k) { return cfg.selectors[k]; }).length
+    ? ('已配置 ' + Object.keys(cfg.selectors).filter(function (k) { return cfg.selectors[k]; }).length + ' 个选择器')
+    : '当前全部走启发式定位';
+}
+
+async function saveSiteCfg(silent) {
+  const selectors = {};
+  SEL_FIELDS.forEach(function (f) {
+    const el = $('#sel-' + f[0]);
+    if (el && el.value.trim()) selectors[f[0]] = el.value.trim();
+  });
+  const cfg = {
+    name: $('#siteName').value.trim(),
+    baseUrl: $('#siteBase').value.trim(),
+    loginPath: $('#siteLogin').value.trim() || '/',
+    workbenchPath: $('#siteWorkbench').value.trim() || '/',
+    enabled: true,
+    selectors: selectors,
+  };
+  try {
+    await invoke('site:save', { site: state.siteKey, cfg: cfg });
+    state.settings = await invoke('settings:get');
+    if (!silent) toast('平台配置已保存', 'ok');
+    renderSitePanel();
+  } catch (e) { toast('保存失败：' + e.message, 'err'); }
+}
+
+async function recordSelector(kind) {
+  const label = (SEL_FIELDS.find(function (f) { return f[0] === kind; }) || [])[1] || kind;
+  setBrowserOpen(true);
+  toast('请在右侧浏览器中点击「' + label + '」对应的元素（Esc 取消）');
+  try {
+    const res = await invoke('site:pick', { site: state.siteKey, kind: kind });
+    if (!res || !res.ok) { toast('已取消录制'); return; }
+    const input = $('#sel-' + kind);
+    if (input) input.value = res.selector;
+    toast('已录制：' + res.selector.slice(0, 70), 'ok');
+    await testSelector(kind, true);
+    await saveSiteCfg(true);
+  } catch (e) { toast('录制失败：' + e.message, 'err'); }
+}
+
+async function testSelector(kind, silent) {
+  const input = $('#sel-' + kind);
+  const selector = input ? input.value.trim() : '';
+  const row = input ? input.closest('.sel-row') : null;
+  if (!selector) { if (!silent) toast('先录制或填写选择器', 'err'); return; }
+  try {
+    const res = await invoke('site:test', { site: state.siteKey, kind: kind, selector: selector });
+    if (row) { row.classList.toggle('ok', !!res.ok); row.classList.toggle('bad', !res.ok); }
+    if (!silent) toast(res.ok ? ('命中 <' + (res.tag || '?') + '>') : ('未命中：' + (res.reason || '')), res.ok ? 'ok' : 'err');
+  } catch (e) { if (!silent) toast('测试失败：' + e.message, 'err'); }
+}
+
+/* ---------------- 章节自动保存 ---------------- */
+let saveTimer = 0;
+function markChapterDirty() {
+  state.dirty = true;
+  const st = $('#chapterStatus');
+  if (st && state.project) st.textContent = '未保存…';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(function () { saveChapter(true); }, 1200);
+}
+
+async function saveChapter(silent) {
+  if (!state.project || state.chapterIndex == null) return;
+  clearTimeout(saveTimer);
+  const title = $('#chapterTitle').value;
+  const content = $('#chapterBody').value;
+  const words = content.replace(/\s/g, '').length;
+  const cur = state.project.chapters.find(function (c) { return c.index === state.chapterIndex; });
+  if (cur) { cur.title = title; cur.content = content; cur.words = words; }
+  try {
+    await invoke('project:update', {
+      id: state.project.id,
+      patch: { chapters: state.project.chapters.map(function (c) {
+        return c.index === state.chapterIndex ? Object.assign({}, c, { title: title, content: content, words: words }) : c;
+      }) },
+    });
+    state.dirty = false;
+    if (!silent) toast('章节已保存', 'ok');
+    const item = $$('#chapterList .chapter-item').find(function (el) { return Number(el.dataset.index) === state.chapterIndex; });
+    if (item) {
+      const t = item.querySelector('.ci-title');
+      if (t) t.textContent = '第' + state.chapterIndex + '章 ' + (title || '未命名');
+      const w = item.querySelector('.ci-meta span');
+      if (w) w.textContent = words + ' 字';
+    }
+    const st = $('#chapterStatus');
+    if (st) { st.textContent = '已保存'; st.className = 'chip-status ok'; }
+  } catch (e) { if (!silent) toast('保存失败：' + e.message, 'err'); }
+}
+
+function appendShotChip(path, index) {
+  const box = $('#shotStrip');
+  if (!box) return;
+  const chip = document.createElement('button');
+  chip.className = 'shot-chip';
+  chip.textContent = '截图 · 第' + (index || '?') + '章';
+  chip.onclick = function () { showShot(path); };
+  box.appendChild(chip);
+}
+
+/* ---------------- 失败截图预览 ---------------- */
+async function showShot(path) {
+  try {
+    const dataUrl = await invoke('app:readImage', path);
+    if (!dataUrl) return;
+    const mask = $('#modalMask');
+    const modal = $('#modal');
+    modal.innerHTML = '<h3>失败现场截图</h3><img src="' + dataUrl + '" style="width:100%;border-radius:10px;border:1px solid var(--line)">' +
+      '<div class="row-actions"><button class="btn ghost" id="shotClose">关闭</button></div>';
+    mask.hidden = false;
+    $('#shotClose').onclick = function () { mask.hidden = true; };
+  } catch (e) { toast('截图读取失败', 'err'); }
+}
+
+/* ---------------- 事件绑定 ---------------- */
+function bind() {
+  $$('.rail-btn').forEach(b => b.onclick = () => switchView(b.dataset.view));
+  $('#projectPicker').onclick = (e) => { e.stopPropagation(); $('#projectPop').classList.toggle('open'); };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.project-picker')) $('#projectPop').classList.remove('open');
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); newProjectDialog(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveSettings(); }
+  });
+
+  $('#btnOpenDb').onclick = () => invoke('db:openWindow');
+  $('#btnOpenDb2').onclick = () => invoke('db:openWindow');
+  $('#btnOpenData').onclick = () => invoke('app:openDataDir');
+  $('#btnBrowserToggle').onclick = () => { setBrowserOpen(!document.body.classList.contains('browser-open')); };
+
+  $('#btnPlan').onclick = () => startJob(jobPayload('plan', { outlineCount: 12 }));
+  $('#btnWriteOnly').onclick = () => startJob(jobPayload('write'));
+  $('#btnAutopilot').onclick = () => { setBrowserOpen(true); startJob(jobPayload('autopilot')); };
+  $('#btnStop').onclick = async () => {
+    if (state.jobId) { await invoke('job:cancel', state.jobId); toast('已请求停止'); }
+  };
+
+  $$('.step').forEach(b => b.onclick = () => {
+    const input = $('#chaptersPerRun');
+    const v = Math.max(1, Math.min(200, Number(input.value) + Number(b.dataset.step)));
+    input.value = v;
+  });
+  $$('#directionChips .chip').forEach(c => c.onclick = () => { $('#direction').value = c.dataset.dir; });
+
+  $('#btnSaveMeta').onclick = async () => {
+    if (!state.project) return;
+    const patch = {
+      meta: {
+        title: $('#metaTitle').value, genre: $('#metaGenre').value,
+        tags: $('#metaTags').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+        synopsis: $('#metaSynopsis').value,
+        protagonist: { name: $('#pName').value, identity: $('#pIdentity').value, personality: $('#pPersonality').value, goal: $('#pGoal').value },
+        goldenFinger: $('#metaGolden').value, tone: $('#metaTone').value, worldview: $('#metaWorld').value,
+      },
+    };
+    await invoke('project:update', { id: state.project.id, patch: patch });
+    await refreshProject();
+    toast('设定已保存', 'ok');
+  };
+  $('#btnRegenMeta').onclick = async () => {
+    if (!state.project) return;
+    await startJob(jobPayload('plan', { outlineCount: 12 }));
+    toast('已开始重新生成设定');
+  };
+
+  $('#chapterSearch').oninput = () => renderChapters();
+  $('#btnExportProject').onclick = async () => {
+    if (!state.project) return toast('请先选择作品', 'err');
+    try {
+      const res = await invoke('project:export', { id: state.project.id });
+      toast('已导出 ' + res.count + ' 章到 ' + res.dir, 'ok');
+      invoke('app:openPath', res.dir).catch(() => {});
+    } catch (e) { toast('导出失败：' + e.message, 'err'); }
+  };
+  $('#btnSaveChapter').onclick = () => saveChapter(false);
+  $('#chapterBody').addEventListener('input', () => {
+    $('#chapterWords').textContent = $('#chapterBody').value.replace(/\s/g, '').length + ' 字';
+    markChapterDirty();
+  });
+  $('#chapterTitle').addEventListener('input', () => markChapterDirty());
+  $('#btnPublishChapter').onclick = () => {
+    if (state.chapterIndex == null) return toast('请选择章节', 'err');
+    setBrowserOpen(true);
+    startJob(jobPayload('publish', { chaptersPerRun: 1, onlyIndex: state.chapterIndex, fillBookMeta: true }));
+  };
+
+  ['#aiName', '#aiBase', '#aiModel', '#aiKey'].forEach(function (sel) {
+    const el = $(sel);
+    if (el) el.addEventListener('input', patchCurrentProvider);
+  });
+  const proto = $('#aiProtocol');
+  if (proto) proto.addEventListener('change', patchCurrentProvider);
+  const psel = $('#aiProviderSelect');
+  if (psel) psel.onchange = function () { state.providerId = psel.value; renderProviders(); updateEngineBadge(); };
+  $('#btnAiAdd').onclick = addProvider;
+  $('#btnAiRemove').onclick = removeProvider;
+  $('#btnAiTest').onclick = testProvider;
+
+  $$('.site-tab').forEach(t => t.onclick = () => {
+    state.siteKey = t.dataset.site;
+    $$('.site-tab').forEach(x => x.classList.toggle('active', x === t));
+    renderSitePanel();
+  });
+  $('#btnSiteSave').onclick = () => saveSiteCfg(false);
+  $('#btnSiteOpen').onclick = async () => {
+    setBrowserOpen(true);
+    try { await invoke('site:open', { site: state.siteKey }); toast('已在浏览器中打开该站点', 'ok'); }
+    catch (e) { toast('打开失败：' + e.message, 'err'); }
+  };
+
+  $('#btnOpenFanqie').onclick = () => openSite('fanqie');
+  $('#btnOpenQimao').onclick = () => openSite('qimao');
+  $('#btnOpenMock').onclick = () => openSite('mock');
+  $('#btnBrowserDevtools').onclick = () => invoke('browser:devtools');
+  $('#btnMockReset').onclick = async () => { await invoke('app:mockReset'); toast('沙盒数据已重置', 'ok'); };
+
+  $('#btnGo').onclick = () => { const u = $('#urlInput').value.trim(); if (u) invoke('browser:navigate', u); };
+  $('#urlInput').onkeydown = (e) => { if (e.key === 'Enter') { const u = $('#urlInput').value.trim(); if (u) invoke('browser:navigate', u); } };
+  $('#btnBack').onclick = () => invoke('browser:back');
+  $('#btnFwd').onclick = () => invoke('browser:forward');
+  $('#btnReload').onclick = () => invoke('browser:reload');
+  $('#btnCloseBrowser').onclick = () => setBrowserOpen(false);
+  const scrim = $('#browserScrim');
+  if (scrim) scrim.onclick = () => setBrowserOpen(false);
+
+  $('#btnSaveSettings').onclick = saveSettings;
+  $('#btnReindex').onclick = async () => { await invoke('db:reindex'); toast('索引已重建', 'ok'); renderDbStats(); };
+
+  window.addEventListener('resize', scheduleBounds);
+  new ResizeObserver(scheduleBounds).observe($('#browserHost'));
+  new ResizeObserver(scheduleBounds).observe($('#workspace'));
+}
+
+/* ---------------- 启动 ---------------- */
+async function boot() {
+  state.init = await invoke('app:init');
+  state.settings = state.init.settings;
+  state.projects = state.init.projects;
+  $('#sbVersion').textContent = 'v' + state.init.version;
+  await loadPresets();
+  fillSettings();
+  bind();
+  renderProjects();
+  if (state.projects.length) {
+    const last = state.settings.ui.lastProjectId;
+    await selectProject(state.projects.some(p => p.id === last) ? last : state.projects[0].id);
+  }
+  const bs = await invoke('browser:state');
+  onBrowserState(bs);
+  renderDbStats();
+  renderSitePanel();
+  const bm = $('#batchMode');
+  if (bm) bm.value = (state.settings.writing && state.settings.writing.batchMode) || 'each';
+  if (bm) bm.onchange = () => invoke('settings:set', { writing: { batchMode: bm.value } }).catch(() => {});
+  switchView(state.settings.ui.lastView || 'studio');
+  setBrowserOpen(!!state.settings.ui.browserOpen);
+  $('#sbMock').textContent = state.init.mockUrl ? ('沙盒 ' + state.init.mockUrl) : '沙盒未启动';
+
+  window.api.on('job:update', onJobUpdate);
+  window.api.on('job:event', onJobEvent);
+  window.api.on('browser:state', onBrowserState);
+  window.api.on('log:line', (l) => { $('#statusText').textContent = '[' + l.scope + '] ' + l.msg; });
+  window.api.on('db:changed', () => renderDbStats());
+  window.api.on('settings:changed', (s) => {
+    if (!s) return;
+    state.settings = s;
+    updateEngineBadge();
+    // 站点配置可能被选择器录制/外部修改，刷新平台面板
+    const panel = $('#selTable');
+    if (panel && !panel.contains(document.activeElement)) renderSitePanel();
+  });
+  window.api.on('project:changed', async (e) => {
+    if (e && e.id === (state.project && state.project.id) && e.type !== 'chapter') return;
+  });
+  $('#statusText').textContent = '就绪';
+}
+
+// 供自动化测试与高级调试使用（无副作用）
+window.__ns = {
+  selectProject: selectProject,
+  saveChapter: saveChapter,
+  renderSitePanel: renderSitePanel,
+  switchView: switchView,
+  state: state,
+};
+
+boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20px">启动失败：' + e.message + '</pre>'; });

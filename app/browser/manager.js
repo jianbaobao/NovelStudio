@@ -1,0 +1,135 @@
+'use strict';
+const { EventEmitter } = require('events');
+const { WebContentsView } = require('electron');
+const { newId } = require('../util/core.js');
+
+class BrowserManager extends EventEmitter {
+  constructor(opts) {
+    super();
+    this.win = opts.window;
+    this.settings = opts.settings;
+    this.logger = opts.logger;
+    this.tabs = new Map();
+    this.activeId = null;
+    this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+    this.visible = true;
+  }
+
+  _emitState() {
+    this.emit('state', this.state());
+  }
+
+  state() {
+    return {
+      activeId: this.activeId,
+      visible: this.visible,
+      tabs: Array.from(this.tabs.values()).map(t => ({
+        id: t.id, title: t.title, url: t.url, site: t.site, loading: t.loading,
+      })),
+    };
+  }
+
+  create(opts) {
+    opts = opts || {};
+    const id = newId('tab');
+    const partition = opts.partition || ('persist:' + (opts.site || 'browse'));
+    const view = new WebContentsView({
+      webPreferences: {
+        partition: partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+    const wc = view.webContents;
+    view.setBackgroundColor('#ffffff');
+    const tab = { id: id, view: view, site: opts.site || 'browse', partition: partition, title: opts.title || '新标签页', url: opts.url || 'about:blank', loading: false, cdp: null };
+    this.tabs.set(id, tab);
+    this.win.contentView.addChildView(view);
+    this.setTabVisible(id, false);
+
+    wc.on('page-title-updated', (e, t) => { tab.title = t; this._emitState(); });
+    wc.on('did-start-loading', () => { tab.loading = true; this._emitState(); });
+    wc.on('did-stop-loading', () => { tab.loading = false; tab.url = wc.getURL(); this._emitState(); });
+    wc.on('did-navigate', (e, url) => { tab.url = url; this._emitState(); });
+    wc.on('did-navigate-in-page', (e, url) => { tab.url = url; this._emitState(); });
+    wc.on('did-fail-load', (e, code, desc, url) => {
+      if (code === -3) return;
+      this.logger && this.logger.warn('browser', '加载失败 ' + url + ' ' + desc);
+      this.emit('load-error', { id: id, code: code, desc: desc, url: url });
+    });
+    wc.setWindowOpenHandler(({ url }) => {
+      this.create({ url: url, site: tab.site, partition: partition });
+      return { action: 'deny' };
+    });
+
+    if (opts.url) wc.loadURL(opts.url).catch(() => {});
+    this.activate(id);
+    return tab;
+  }
+
+  setTabVisible(id, visible) {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    tab.view.setVisible(visible);
+    if (visible) tab.view.setBounds(this.bounds);
+  }
+
+  activate(id) {
+    if (!this.tabs.has(id)) return null;
+    for (const [tid] of this.tabs) this.setTabVisible(tid, tid === id && this.visible);
+    this.activeId = id;
+    this._emitState();
+    return this.tabs.get(id);
+  }
+
+  close(id) {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    try { tab.view.webContents.close(); } catch (e) {}
+    try { this.win.contentView.removeChildView(tab.view); } catch (e) {}
+    this.tabs.delete(id);
+    if (this.activeId === id) {
+      const next = this.tabs.keys().next();
+      this.activeId = next.done ? null : next.value;
+      if (this.activeId) this.setTabVisible(this.activeId, this.visible);
+    }
+    this._emitState();
+  }
+
+  active() { return this.activeId ? this.tabs.get(this.activeId) : null; }
+
+  setBounds(rect) {
+    this.bounds = {
+      x: Math.round(rect.x || 0), y: Math.round(rect.y || 0),
+      width: Math.max(0, Math.round(rect.width || 0)), height: Math.max(0, Math.round(rect.height || 0)),
+    };
+    const tab = this.active();
+    if (tab) tab.view.setBounds(this.bounds);
+  }
+
+  setVisible(v) {
+    this.visible = !!v;
+    for (const [tid] of this.tabs) this.setTabVisible(tid, tid === this.activeId && this.visible);
+    this._emitState();
+  }
+
+  navigate(url) {
+    const tab = this.active();
+    if (tab) tab.view.webContents.loadURL(url).catch(() => {});
+  }
+
+  reload() { const t = this.active(); if (t) t.view.webContents.reload(); }
+  goBack() { const t = this.active(); if (t && t.view.webContents.navigationHistory.canGoBack()) t.view.webContents.navigationHistory.goBack(); }
+  goForward() { const t = this.active(); if (t && t.view.webContents.navigationHistory.canGoForward()) t.view.webContents.navigationHistory.goForward(); }
+
+  setZoom(z) { const t = this.active(); if (t) t.view.webContents.setZoomLevel(z); }
+  devtools() { const t = this.active(); if (t) t.view.webContents.openDevTools({ mode: 'detach' }); }
+
+  destroy() {
+    for (const id of Array.from(this.tabs.keys())) this.close(id);
+  }
+}
+
+module.exports = { BrowserManager };

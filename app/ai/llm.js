@@ -1,0 +1,299 @@
+'use strict';
+const { sleep, truncate } = require('../util/core.js');
+const prompts = require('./prompts.js');
+const offline = require('./offline.js');
+
+const FENCE = String.fromCharCode(96, 96, 96);
+
+function stripFence(s) {
+  let out = String(s).trim();
+  if (out.startsWith(FENCE)) {
+    const nl = out.indexOf('\n');
+    out = nl >= 0 ? out.slice(nl + 1) : out.slice(FENCE.length);
+  }
+  if (out.endsWith(FENCE)) out = out.slice(0, -FENCE.length);
+  return out.trim();
+}
+
+function extractJson(text) {
+  if (!text) throw new Error('模型返回为空');
+  let s = stripFence(text);
+  const first = s.indexOf('{');
+  const last = s.lastIndexOf('}');
+  if (first >= 0 && last > first) s = s.slice(first, last + 1);
+  try { return JSON.parse(s); }
+  catch (e) {
+    const relaxed = s.replace(/,\s*([}\]])/g, '$1');
+    return JSON.parse(relaxed);
+  }
+}
+
+function joinUrl(base, path) {
+  const b = String(base || '').replace(/\/+$/, '');
+  if (!b) return path;
+  return b + path;
+}
+
+function normalizeProvider(p) {
+  const src = p || {};
+  const protocol = src.protocol === 'anthropic' ? 'anthropic' : 'openai';
+  return {
+    id: src.id || 'custom',
+    name: src.name || '自定义',
+    protocol: protocol,
+    baseUrl: String(src.baseUrl || '').trim(),
+    apiKey: String(src.apiKey || '').trim(),
+    model: String(src.model || '').trim(),
+  };
+}
+
+class AI {
+  constructor(settings, logger) {
+    this.settings = settings;
+    this.logger = logger;
+    this.lastError = '';
+  }
+
+  raw() { return this.settings.get('ai') || {}; }
+
+  /** 当前生效的服务商（支持临时覆盖，用于「测试连接」未保存的配置） */
+  active(override) {
+    if (override) return normalizeProvider(override);
+    const ai = this.raw();
+    const list = Array.isArray(ai.providers) ? ai.providers : [];
+    const picked = list.find((x) => x.id === ai.provider) || list[0] || null;
+    if (picked) return normalizeProvider(picked);
+    return normalizeProvider({ id: 'custom', baseUrl: ai.baseUrl, apiKey: ai.apiKey, model: ai.model, protocol: ai.protocol });
+  }
+
+  get apiReady() { return !!this.active().apiKey; }
+
+  get mode() {
+    const e = this.settings.get('engine');
+    if (e === 'offline') return 'offline';
+    if (e === 'api') return this.apiReady ? 'api' : 'offline';
+    return this.apiReady ? 'api' : 'offline';
+  }
+
+  /** 按协议组请求（openai 兼容 / anthropic messages） */
+  buildRequest(provider, payload) {
+    const p = normalizeProvider(provider);
+    const body = { model: p.model, temperature: payload.temperature, max_tokens: payload.maxTokens };
+    let url;
+    const headers = { 'Content-Type': 'application/json' };
+    if (p.protocol === 'anthropic') {
+      url = joinUrl(p.baseUrl, '/messages');
+      headers['x-api-key'] = p.apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+      body.system = payload.system || '';
+      body.messages = [{ role: 'user', content: payload.user }];
+      body.stream = !!payload.stream;
+    } else {
+      url = joinUrl(p.baseUrl, '/chat/completions');
+      headers.Authorization = 'Bearer ' + p.apiKey;
+      const messages = [];
+      if (payload.system) messages.push({ role: 'system', content: payload.system });
+      messages.push({ role: 'user', content: payload.user });
+      body.messages = messages;
+      body.stream = !!payload.stream;
+      if (payload.json) body.response_format = { type: 'json_object' };
+    }
+    return { url: url, headers: headers, body: body, protocol: p.protocol };
+  }
+
+  parseStreamChunk(protocol, data) {
+    try {
+      const j = JSON.parse(data);
+      if (protocol === 'anthropic') {
+        if (j.type === 'content_block_delta' && j.delta && j.delta.text) return j.delta.text;
+        if (j.type === 'completion' && j.completion) return j.completion;
+        return '';
+      }
+      const delta = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+      return delta || '';
+    } catch (e) { return ''; }
+  }
+
+  parseFull(protocol, j) {
+    if (protocol === 'anthropic') {
+      const blocks = (j && j.content) || [];
+      return blocks.map((b) => (b && b.text) || '').join('');
+    }
+    return (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+  }
+
+  async chat(opts) {
+    const system = opts.system;
+    const user = opts.user;
+    const json = !!opts.json;
+    const onDelta = opts.onDelta;
+    const signal = opts.signal;
+    const ai = this.raw();
+    const provider = this.active(opts.provider);
+
+    if (!provider.baseUrl) throw new Error('未配置接口地址（Base URL）');
+    if (!provider.model) throw new Error('未配置模型名');
+
+    const streamOn = (opts.stream === undefined ? ai.stream !== false : !!opts.stream) && !!onDelta;
+    const req = this.buildRequest(provider, {
+      system: system || '你是资深中文网络小说作者。',
+      user: user,
+      temperature: opts.temperature === undefined ? ai.temperature : opts.temperature,
+      maxTokens: opts.maxTokens || ai.maxTokens || 8000,
+      stream: streamOn,
+      json: json,
+    });
+
+    let attempt = 0;
+    let lastErr = null;
+    while (attempt < 3) {
+      attempt++;
+      let timer = null;
+      try {
+        const ctrl = new AbortController();
+        timer = setTimeout(() => ctrl.abort(), ai.timeoutMs || 180000);
+        if (signal && signal.addEventListener) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+        const res = await fetch(req.url, {
+          method: 'POST',
+          headers: req.headers,
+          body: JSON.stringify(req.body),
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          const txt = await res.text().catch(() => '');
+          let hint = '';
+          if (res.status === 401 || res.status === 403) hint = '（Key 无效或无权限）';
+          else if (res.status === 404) hint = '（接口地址不对，检查 Base URL 是否需要 /v1）';
+          else if (res.status === 429) hint = '（触发限流，稍后再试）';
+          throw new Error('HTTP ' + res.status + hint + ' ' + truncate(txt, 180));
+        }
+        let text = '';
+        if (streamOn && res.body && res.body.getReader) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          for (;;) {
+            const step = await reader.read();
+            if (step.done) break;
+            buf += decoder.decode(step.value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() || '';
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i].trim();
+              if (!line.startsWith('data:')) continue;
+              const data = line.slice(5).trim();
+              if (!data || data === '[DONE]') continue;
+              const delta = this.parseStreamChunk(req.protocol, data);
+              if (delta) { text += delta; onDelta(delta); }
+            }
+          }
+        } else {
+          const j = await res.json();
+          text = this.parseFull(req.protocol, j);
+        }
+        if (timer) clearTimeout(timer);
+        if (!text || !text.trim()) throw new Error('模型返回空内容');
+        return json ? extractJson(text) : text;
+      } catch (e) {
+        if (timer) clearTimeout(timer);
+        lastErr = e;
+        this.lastError = e.message;
+        const retryable = !/HTTP 4\d\d/.test(e.message) || /HTTP 429/.test(e.message);
+        if (this.logger) this.logger.warn('ai', '调用失败(' + attempt + '/3) [' + provider.name + ']：' + e.message);
+        if (!retryable || attempt >= 3) break;
+        await sleep(900 * attempt);
+      }
+    }
+    throw lastErr || new Error('AI 调用失败');
+  }
+
+  /** 连通性测试：发一条极短请求，返回耗时与回复 */
+  async test(override) {
+    const p = this.active(override);
+    const started = Date.now();
+    const reply = await this.chat({
+      system: '你是接口连通性测试助手，只回复要求的字。',
+      user: '请只回复两个字：可用',
+      provider: override,
+      maxTokens: 32,
+      temperature: 0,
+      stream: false,
+    });
+    return {
+      ok: true,
+      provider: p.name,
+      model: p.model,
+      protocol: p.protocol,
+      ms: Date.now() - started,
+      reply: truncate(String(reply).trim(), 40),
+    };
+  }
+
+  async plan(p) {
+    p = p || {};
+    if (this.mode === 'offline') {
+      const book = offline.makeBook({ direction: p.direction || '', count: p.count || 12 });
+      book.engine = 'offline';
+      return book;
+    }
+    const out = await this.chat({
+      system: '你是资深网文主编，只输出严格 JSON。',
+      user: prompts.planPrompt({ direction: p.direction, count: p.count || 12, platform: p.platform || '番茄小说', hot: p.hot }),
+      json: true,
+      temperature: 1.1,
+    });
+    out.engine = 'api';
+    if (!Array.isArray(out.outline) || !out.outline.length) throw new Error('大纲为空');
+    return out;
+  }
+
+  async chapter(p) {
+    const ctx = p.ctx, outlineItem = p.outlineItem;
+    const targetWords = p.targetWords || 2600;
+    if (this.mode === 'offline') {
+      const r = offline.makeChapter({
+        book: { title: ctx.meta.title, protagonist: ctx.meta.protagonist, supporting: ctx.meta.supporting },
+        index: outlineItem.index, targetWords: targetWords, outlineItem: outlineItem, refs: p.refs,
+      });
+      if (p.onDelta) {
+        for (let i = 0; i < r.content.length; i += 60) {
+          p.onDelta(r.content.slice(i, i + 60));
+          await sleep(3);
+        }
+      }
+      return { title: r.title, content: r.content, summary: r.summary, engine: 'offline' };
+    }
+    const text = await this.chat({
+      system: '你是中文网络小说作者，文笔干净、有画面感，严格按要求输出正文。',
+      user: prompts.chapterPrompt({ ctx: ctx, outlineItem: outlineItem, targetWords: targetWords, refs: p.refs, prevTail: p.prevTail }),
+      temperature: this.raw().temperature || 1.15,
+      onDelta: p.onDelta,
+      signal: p.signal,
+    });
+    const content = this.cleanChapter(text);
+    return { title: outlineItem.title, content: content, summary: truncate(content.replace(/\s/g, ''), 90), engine: 'api' };
+  }
+
+  cleanChapter(text) {
+    let s = String(text);
+    s = s.replace(/^\s*第[0-9一二三四五六七八九十百]+章[^\n]*\n?/, '');
+    s = stripFence(s);
+    s = s.replace(/\n{3,}/g, '\n\n');
+    return s.trim();
+  }
+
+  async analyzeMaterial(p) {
+    if (this.mode === 'offline') return offline.analyzeMaterial(p);
+    const out = await this.chat({
+      system: '你是数据标注员，只输出严格 JSON。',
+      user: prompts.materialPrompt(p),
+      json: true,
+      temperature: 0.3,
+      maxTokens: 900,
+    });
+    out.engine = 'api';
+    return out;
+  }
+}
+
+module.exports = { AI: AI, extractJson: extractJson, normalizeProvider: normalizeProvider };

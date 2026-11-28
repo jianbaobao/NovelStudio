@@ -1,0 +1,113 @@
+{
+  "name": "novelstudio",
+  "productName": "墨引",
+  "version": "1.0.0",
+  "description": "墨引 · AI 小说工坊：内置浏览器 / AI 创作工作区 / 训练数据库 / 真人打字仿真 / 自动上架",
+  "main": "app/main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test:unit": "node tests/unit.test.cjs",
+    "test:e2e": "electron tests/e2e.cjs --no-sandbox",
+    "pack": "electron-builder --win dir",
+    "dist": "electron-builder --win nsis portable",
+    "dist:portable": "electron-builder --win portable",
+    "dist:mac": "electron-builder --mac dmg zip",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:all": "electron-builder --win nsis portable --mac dmg --linux AppImage"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.moyin.novelstudio",
+    "productName": "墨引",
+    "copyright": "仅限个人学习与自用",
+    "electronVersion": "33.4.11",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "app/**/*",
+      "samples/**/*",
+      "package.json",
+      "!**/*.log",
+      "!**/node_modules/**",
+      "!tests/**/*",
+      "!docs/**/*",
+      "!tools/**/*"
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "墨引-AI小说工坊-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "墨引 AI 小说工坊",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "墨引-便携版-${version}.exe"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "artifactName": "墨引-AI小说工坊-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Office",
+      "icon": "build/icon.png",
+      "maintainer": "NovelStudio Contributors",
+      "artifactName": "墨引-AI小说工坊-${version}-${arch}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,1517 @@
+'use strict';
+// 墨引 NovelStudio · 单元测试（纯 Node，无第三方依赖，不启动 Electron）
+// 运行：node tests/unit.test.cjs   （cwd = 项目根目录）
+// 覆盖：store/settings · store/projects · store/training · ai/llm · ai/writer · browser/typing
+// 所有落盘数据写入 os.tmpdir()/novelstudio-unit-<pid>-<ts>，结束后清理，不触碰真实用户数据。
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const util = require('util');
+
+const ROOT = path.resolve(__dirname, '..');
+const APP_DIR = path.join(ROOT, 'app');
+const TMP_ROOT = path.join(os.tmpdir(), 'novelstudio-unit-' + process.pid + '-' + Date.now());
+const BT = String.fromCharCode(96);            // 反引号
+const FENCE = BT + BT + BT;                    // 三反引号代码围栏
+let tmpSeq = 0;
+
+function req(rel) { return require(path.join(APP_DIR, rel)); }
+function tmpDir(label) {
+  const d = path.join(TMP_ROOT, (label || 'd') + '-' + (++tmpSeq));
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function cjkCount(s) { return (String(s).match(/[\u4e00-\u9fa5]/g) || []).length; }
+
+// ───────────────────────── 极简断言框架 ─────────────────────────
+const CASES = [];
+let SUITE = '(root)';
+function suite(name) { SUITE = name; }
+function it(name, fn) { CASES.push({ suite: SUITE, name: name, fn: fn }); }
+
+class AssertionError extends Error {
+  constructor(msg, detail) { super(msg); this.name = 'AssertionError'; this.detail = detail || ''; }
+}
+function show(v) { return util.inspect(v, { depth: 3, breakLength: 110, maxStringLength: 260 }); }
+function fail(msg, detail) { throw new AssertionError(msg, detail); }
+
+const assert = {
+  ok: function (v, msg) { if (!v) fail(msg || '期望为真', '实际: ' + show(v)); },
+  notOk: function (v, msg) { if (v) fail(msg || '期望为假', '实际: ' + show(v)); },
+  equal: function (actual, expected, msg) {
+    if (actual !== expected) fail(msg || '值不相等', '期望: ' + show(expected) + '\n实际: ' + show(actual));
+  },
+  notEqual: function (actual, expected, msg) {
+    if (actual === expected) fail(msg || '期望不相等', '两者都是: ' + show(actual));
+  },
+  deepEqual: function (actual, expected, msg) {
+    if (!util.isDeepStrictEqual(actual, expected)) fail(msg || '深比较不相等', '期望: ' + show(expected) + '\n实际: ' + show(actual));
+  },
+  gt: function (a, b, msg) { if (!(a > b)) fail(msg || '期望 a > b', 'a=' + show(a) + ' b=' + show(b)); },
+  gte: function (a, b, msg) { if (!(a >= b)) fail(msg || '期望 a >= b', 'a=' + show(a) + ' b=' + show(b)); },
+  lt: function (a, b, msg) { if (!(a < b)) fail(msg || '期望 a < b', 'a=' + show(a) + ' b=' + show(b)); },
+  lte: function (a, b, msg) { if (!(a <= b)) fail(msg || '期望 a <= b', 'a=' + show(a) + ' b=' + show(b)); },
+  between: function (v, lo, hi, msg) {
+    if (!(v >= lo && v <= hi)) fail(msg || '期望落在区间 [' + lo + ', ' + hi + ']', '实际: ' + show(v));
+  },
+  includes: function (hay, needle, msg) {
+    const ok = Array.isArray(hay) ? hay.indexOf(needle) >= 0 : String(hay).indexOf(needle) >= 0;
+    if (!ok) fail(msg || '期望包含指定内容', '查找: ' + show(needle) + '\n容器: ' + show(hay));
+  },
+  match: function (str, re, msg) {
+    if (!re.test(String(str))) fail(msg || '正则不匹配', '正则: ' + re + '\n实际: ' + show(str));
+  },
+  isArray: function (v, msg) { if (!Array.isArray(v)) fail(msg || '期望是数组', '实际: ' + show(v)); },
+  isNum: function (v, msg) { if (typeof v !== 'number' || !isFinite(v)) fail(msg || '期望是有限数字', '实际: ' + show(v)); },
+  throwsSync: function (fn, re, msg) {
+    let threw = null;
+    try { fn(); } catch (e) { threw = e; }
+    if (!threw) fail(msg || '期望同步抛出异常，但正常返回');
+    if (re && !re.test(String(threw && threw.message))) fail(msg || '异常信息不匹配', '期望匹配: ' + re + '\n实际: ' + show(String(threw && threw.message)));
+    return threw;
+  },
+  rejects: async function (p, re, msg) {
+    let threw = null;
+    try { await (typeof p === 'function' ? p() : p); } catch (e) { threw = e; }
+    if (!threw) fail(msg || '期望异步抛出异常，但正常返回');
+    if (re && !re.test(String(threw && threw.message))) fail(msg || '异常信息不匹配', '期望匹配: ' + re + '\n实际: ' + show(String(threw && threw.message)));
+    return threw;
+  },
+};
+
+// ───────────────────────── store/settings.js ─────────────────────────
+const settingsMod = req('store/settings.js');
+const Settings = settingsMod.Settings;
+const DEFAULTS = settingsMod.DEFAULTS;
+
+suite('store/settings.js');
+
+it('默认值：核心配置项齐全且类型正确', function () {
+  const s = new Settings(tmpDir('settings-default'));
+  assert.equal(s.get('version'), 1, 'version');
+  assert.equal(s.get('engine'), 'auto', 'engine 默认 auto');
+  assert.equal(s.get('ai.provider'), 'deepseek', 'ai.provider');
+  assert.equal(s.get('ai.model'), 'deepseek-chat', 'ai.model');
+  assert.equal(s.get('ai.apiKey'), '', '默认无 apiKey');
+  assert.isNum(s.get('ai.temperature'), 'ai.temperature 应为数字');
+  assert.equal(s.get('writing.chaptersPerRun'), 3, 'writing.chaptersPerRun');
+  assert.equal(s.get('db.chunkSize'), 520, 'db.chunkSize');
+  assert.equal(s.get('ui.theme'), 'ink', 'ui.theme');
+});
+
+it('嵌套字段读取：多级路径 / 默认值回落 / null 不回落', function () {
+  const s = new Settings(tmpDir('settings-nested'));
+  assert.equal(s.get('sites.mock.name'), '沙盒演练站', 'sites.mock.name');
+  assert.equal(s.get('sites.fanqie.baseUrl'), 'https://fanqienovel.com', 'sites.fanqie.baseUrl（番茄站）');
+  assert.equal(s.get('sites.fanqie.selectors.bookName'), '', '深层空字符串是有效值，应原样返回');
+  assert.equal(s.get('sites.qimao.baseUrl'), 'https://www.qimao.com', 'sites.qimao.baseUrl（七猫站）');
+  assert.equal(s.get('ui.windowBounds'), null, 'null 是有效值，应原样返回');
+  assert.equal(s.get('ui.windowBounds', 'FALLBACK'), null, 'null 不应被 fallback 覆盖');
+  assert.equal(s.get('没有这个键', 'FB'), 'FB', '缺失键返回 fallback');
+  assert.equal(s.get('没有.这个.路径', 'FB2'), 'FB2', '缺失多级路径返回 fallback');
+  assert.ok(s.get() && s.get().ai && s.get().ui, '无参 get() 返回完整配置对象');
+});
+
+it('patch 深合并：只改指定字段，同级其它字段保留', function () {
+  const s = new Settings(tmpDir('settings-patch'));
+  s.patch({ ui: { theme: 'paper' } });
+  assert.equal(s.get('ui.theme'), 'paper', 'theme 已更新');
+  assert.equal(s.get('ui.accent'), '#7c5cff', '同级 accent 应保留默认值');
+  s.patch({ ai: { temperature: 0.7 } });
+  assert.equal(s.get('ai.temperature'), 0.7, 'temperature 已更新');
+  assert.equal(s.get('ai.model'), 'deepseek-chat', 'ai.model 不应被整体覆盖');
+  s.patch({ ai: { stream: false } });
+  assert.equal(s.get('ai.stream'), false, '布尔值可被写入');
+  assert.equal(s.get('ui.theme'), 'paper', '前一次 patch 的结果应保留');
+});
+
+it('patch 持久化：落盘为合法 JSON，新实例可读回', function () {
+  const dir = tmpDir('settings-persist');
+  const s = new Settings(dir);
+  s.patch({ engine: 'offline', ai: { apiKey: 'sk-unit' }, writing: { refsCount: 6 } });
+  const file = path.join(dir, 'settings.json');
+  assert.ok(fs.existsSync(file), 'settings.json 应已落盘');
+  const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(disk.engine, 'offline', '磁盘 engine');
+  assert.equal(disk.ai.apiKey, 'sk-unit', '磁盘 apiKey');
+  assert.equal(disk.ai.model, 'deepseek-chat', '磁盘上未 patch 的默认值也应存在（深合并落盘）');
+
+  const s2 = new Settings(dir);
+  assert.equal(s2.get('engine'), 'offline', '新实例读回 engine');
+  assert.equal(s2.get('writing.refsCount'), 6, '新实例读回嵌套 patch');
+  assert.equal(s2.get('db.chunkSize'), 520, '新实例仍带默认值');
+});
+
+it('reset() 恢复全部默认值并落盘', function () {
+  const dir = tmpDir('settings-reset');
+  const s = new Settings(dir);
+  s.patch({ engine: 'api', ui: { theme: 'paper' }, ai: { apiKey: 'sk-x' } });
+  s.reset();
+  assert.equal(s.get('engine'), 'auto', 'reset 后 engine');
+  assert.equal(s.get('ui.theme'), 'ink', 'reset 后 ui.theme');
+  assert.equal(s.get('ai.apiKey'), '', 'reset 后 apiKey');
+  const s2 = new Settings(dir);
+  assert.equal(s2.get('engine'), 'auto', 'reset 结果已落盘');
+});
+
+it('导出的 DEFAULTS 不被实例污染（深拷贝隔离）', function () {
+  const s = new Settings(tmpDir('settings-isolation'));
+  s.patch({ ai: { model: 'MUTATED' }, sites: { mock: { baseUrl: 'http://mutated' } } });
+  assert.equal(DEFAULTS.ai.model, 'deepseek-chat', 'DEFAULTS.ai.model 不应被实例 patch 影响');
+  assert.equal(DEFAULTS.sites.mock.baseUrl, 'http://127.0.0.1:7788', 'DEFAULTS 深层对象同样不应被污染');
+  const s3 = new Settings(tmpDir('settings-isolation2'));
+  assert.equal(s3.get('ai.model'), 'deepseek-chat', '新实例不受旧实例 patch 影响');
+});
+
+it('损坏的 settings.json 回落到默认值而不抛错', function () {
+  const dir = tmpDir('settings-corrupt');
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{ this is not json ', 'utf8');
+  const s = new Settings(dir);
+  assert.equal(s.get('engine'), 'auto', '坏文件应回落默认');
+  assert.equal(s.get('db.chunkSize'), 520, '坏文件应保留默认值');
+});
+
+// ───────────────────────── store/projects.js ─────────────────────────
+const projectsMod = req('store/projects.js');
+const ProjectStore = projectsMod.ProjectStore;
+const emptyProject = projectsMod.emptyProject;
+
+suite('store/projects.js');
+
+it('create()：id 前缀 / 默认字段 / 落盘', function () {
+  const dir = tmpDir('projects-create');
+  const ps = new ProjectStore(dir);
+  const p = ps.create('星海之上');
+  assert.match(p.id, /^prj_/, 'id 前缀应为 prj_');
+  assert.equal(p.name, '星海之上', 'name');
+  assert.isArray(p.chapters, 'chapters 应为数组');
+  assert.equal(p.chapters.length, 0, '新项目没有章节');
+  assert.equal(p.meta.title, '', 'meta.title 初始为空');
+  assert.ok(p.style && typeof p.style.perspective === 'string', 'style 结构存在');
+  assert.equal(p.stats.totalWords, 0, '初始字数 0');
+  assert.ok(fs.existsSync(path.join(dir, 'projects', p.id + '.json')), '项目文件应落盘');
+  const idx = JSON.parse(fs.readFileSync(path.join(dir, 'projects', 'index.json'), 'utf8'));
+  assert.deepEqual(idx, [p.id], 'index.json 应记录新 id');
+});
+
+it('create() 未命名时给出默认书名；emptyProject() 结构完整', function () {
+  const ps = new ProjectStore(tmpDir('projects-empty'));
+  const p = ps.create();
+  assert.equal(p.name, '未命名作品', '默认书名');
+  const e = emptyProject('A');
+  assert.equal(e.name, 'A', 'emptyProject 使用传入名字');
+  assert.equal(e.run.chaptersPerRun, 3, 'run.chaptersPerRun');
+  assert.equal(e.run.targetWordsPerChapter, 2600, 'run.targetWordsPerChapter');
+  assert.equal(e.outline.length, 0, 'outline 初始为空');
+});
+
+it('list()：摘要字段正确，按 updatedAt 倒序', async function () {
+  const ps = new ProjectStore(tmpDir('projects-list'));
+  const a = ps.create('甲');
+  const b = ps.create('乙');
+  await sleep(8);
+  ps.update(a.id, { name: '甲-改' });
+  const list = ps.list();
+  assert.equal(list.length, 2, 'list 数量');
+  assert.equal(list[0].id, a.id, '最近更新的项目排在最前');
+  assert.equal(list[0].name, '甲-改', 'list 反映最新 name');
+  assert.equal(list[0].chapters, 0, 'chapters 为章节数');
+  assert.equal(list[0].published, 0, 'published 为已发布数');
+  assert.equal(list[0].platform, 'mock', 'platform 取自 run.platform');
+  assert.ok(list.find(function (x) { return x.id === b.id; }), '乙仍在列表中');
+});
+
+it('get()/update()：未知 id 返回 null，update 合并补丁并刷新 updatedAt', async function () {
+  const ps = new ProjectStore(tmpDir('projects-update'));
+  assert.equal(ps.get('prj_not_exist'), null, '未知 id 返回 null');
+  assert.equal(ps.update('prj_not_exist', { name: 'x' }), null, 'update 未知 id 返回 null');
+  const p = ps.create('旧名');
+  const before = p.updatedAt;
+  await sleep(8);
+  const meta = Object.assign({}, p.meta, { genre: '都市异能' });
+  const upd = ps.update(p.id, { direction: '都市异能：落魄职员翻盘', meta: meta });
+  assert.equal(upd.direction, '都市异能：落魄职员翻盘', 'direction 已写入');
+  assert.equal(upd.meta.genre, '都市异能', 'meta 已写入');
+  assert.ok(upd.updatedAt > before, 'updatedAt 应刷新');
+  assert.equal(ps.get(p.id).direction, '都市异能：落魄职员翻盘', '内存缓存同步');
+});
+
+it('upsertChapter()：乱序插入后按 index 升序', function () {
+  const ps = new ProjectStore(tmpDir('projects-upsert-sort'));
+  const p = ps.create('排序');
+  ps.upsertChapter(p.id, { index: 3, title: '叁', content: 'c3' });
+  ps.upsertChapter(p.id, { index: 1, title: '壹', content: 'c1' });
+  ps.upsertChapter(p.id, { index: 2, title: '贰', content: 'c2' });
+  const chs = ps.get(p.id).chapters;
+  assert.deepEqual(chs.map(function (c) { return c.index; }), [1, 2, 3], '章节应按 index 升序');
+  assert.deepEqual(chs.map(function (c) { return c.title; }), ['壹', '贰', '叁'], '标题随 index 一致');
+});
+
+it('upsertChapter()：同 index 覆盖而不新增，createdAt 保留', async function () {
+  const ps = new ProjectStore(tmpDir('projects-upsert-merge'));
+  const p = ps.create('合并');
+  ps.upsertChapter(p.id, { index: 1, title: '旧', content: 'old', createdAt: 111 });
+  const created = ps.get(p.id).chapters[0].createdAt;
+  await sleep(5);
+  ps.upsertChapter(p.id, { index: 1, title: '新', content: 'new-content', status: 'written' });
+  const chs = ps.get(p.id).chapters;
+  assert.equal(chs.length, 1, '不应新增章节');
+  assert.equal(chs[0].title, '新', '标题被覆盖');
+  assert.equal(chs[0].content, 'new-content', '正文被覆盖');
+  assert.equal(chs[0].status, 'written', 'status 被覆盖');
+  assert.equal(chs[0].createdAt, created, 'createdAt 应保留');
+  assert.ok(chs[0].updatedAt >= created, 'updatedAt 应更新');
+});
+
+it('upsertChapter() 新章节带默认值（status=draft, content 为空串）', function () {
+  const ps = new ProjectStore(tmpDir('projects-default-chapter'));
+  const p = ps.create('默认');
+  ps.upsertChapter(p.id, { index: 1, title: '无正文' });
+  const c = ps.get(p.id).chapters[0];
+  assert.equal(c.status, 'draft', '默认 status=draft');
+  assert.equal(c.content, '', '默认 content 为空串');
+  assert.isNum(c.createdAt, 'createdAt 为时间戳');
+});
+
+it('removeChapter()：只删除指定 index', function () {
+  const ps = new ProjectStore(tmpDir('projects-remove-chapter'));
+  const p = ps.create('删除');
+  [1, 2, 3].forEach(function (i) { ps.upsertChapter(p.id, { index: i, content: 'c' + i }); });
+  ps.removeChapter(p.id, 2);
+  assert.deepEqual(ps.get(p.id).chapters.map(function (c) { return c.index; }), [1, 3], '仅剩 1、3 章');
+  assert.equal(ps.removeChapter('prj_none', 1), null, '未知项目返回 null');
+});
+
+it('nextChapterIndex()：空项目为 1，取已有最大 index + 1', function () {
+  const ps = new ProjectStore(tmpDir('projects-next'));
+  const p = ps.create('下一章');
+  assert.equal(ps.nextChapterIndex(p.id), 1, '空项目下一章为 1');
+  ps.upsertChapter(p.id, { index: 1, content: 'a' });
+  ps.upsertChapter(p.id, { index: 2, content: 'b' });
+  assert.equal(ps.nextChapterIndex(p.id), 3, '1、2 已存在 → 3');
+  ps.upsertChapter(p.id, { index: 7, content: 'c' });
+  assert.equal(ps.nextChapterIndex(p.id), 8, '取最大值 +1（不是数量 +1）');
+  assert.equal(ps.nextChapterIndex('prj_none'), 1, '未知项目返回 1');
+});
+
+it('context()：nextIndex / lastChapters / writtenSummaries 摘要正确', function () {
+  const ps = new ProjectStore(tmpDir('projects-context'));
+  const p = ps.create('上下文');
+  const longText = '风从长街尽头吹过来。'.repeat(10);
+  ps.upsertChapter(p.id, { index: 1, title: '第一章', content: longText, summary: '第一章摘要' });
+  ps.upsertChapter(p.id, { index: 2, title: '第二章', content: longText + '尾部' });
+  ps.upsertChapter(p.id, { index: 3, title: '第三章', content: '' });
+  const ctx = ps.context(p.id);
+  assert.equal(ctx.nextIndex, 4, 'nextIndex');
+  assert.equal(ctx.direction, '', 'direction 透传');
+  assert.deepEqual(ctx.meta, ps.get(p.id).meta, 'meta 透传');
+  assert.isArray(ctx.outline, 'outline 透传');
+  assert.equal(ctx.lastChapters.length, 2, '只带最近 2 章（且只算有正文的）');
+  assert.deepEqual(ctx.lastChapters.map(function (c) { return c.index; }), [1, 2], '取最后两章，跳过空正文的第 3 章');
+  assert.lte(ctx.lastChapters[0].tail.length, 600, 'tail 被截断到 600 字以内');
+  assert.equal(ctx.writtenSummaries[0].summary, '第一章摘要', '有 summary 时直接用');
+  assert.ok(ctx.writtenSummaries[1].summary.length > 0, '无 summary 时回落到正文摘要');
+  assert.lte(ctx.writtenSummaries[1].summary.length, 121, '回落摘要被截断');
+  assert.equal(ps.context('prj_none'), null, '未知项目返回 null');
+});
+
+it('持久化：新实例从磁盘读回章节（绕过缓存）', function () {
+  const dir = tmpDir('projects-persist');
+  const ps = new ProjectStore(dir);
+  const p = ps.create('落盘');
+  ps.upsertChapter(p.id, { index: 1, title: 'A', content: 'x'.repeat(60) });
+  ps.upsertChapter(p.id, { index: 2, title: 'B', content: 'y' });
+  const ps2 = new ProjectStore(dir);
+  const p2 = ps2.get(p.id);
+  assert.ok(p2, '新实例能读到项目');
+  assert.deepEqual(p2.chapters.map(function (c) { return c.index; }), [1, 2], '章节持久化');
+  assert.equal(p2.chapters[0].title, 'A', '章节内容持久化');
+  assert.equal(ps2.list().length, 1, 'index.json 持久化');
+});
+
+it('stats：writtenChapters 只统计正文超过 50 字的章节，totalWords 累加', function () {
+  const ps = new ProjectStore(tmpDir('projects-stats'));
+  const p = ps.create('统计');
+  ps.upsertChapter(p.id, { index: 1, content: '字'.repeat(60) });
+  ps.upsertChapter(p.id, { index: 2, content: '字'.repeat(10) });
+  ps.upsertChapter(p.id, { index: 3, content: '字'.repeat(30), status: 'published' });
+  const st = ps.get(p.id).stats;
+  assert.equal(st.writtenChapters, 1, '仅第 1 章算作已写（正文超过 50 字）');
+  assert.equal(st.publishedChapters, 1, 'published 计数');
+  assert.equal(st.totalWords, 100, 'totalWords 为全部章节字数和');
+
+  const ps2 = new ProjectStore(tmpDir('projects-stats-outline'));
+  const p2 = ps2.create('大纲统计');
+  ps2.update(p2.id, { outline: [{ index: 1 }, { index: 2 }] });
+  assert.equal(ps2.get(p2.id).stats.plannedChapters, 2, 'plannedChapters 取大纲长度');
+});
+
+// ───────────────────────── store/training.js ─────────────────────────
+const trainingMod = req('store/training.js');
+const TrainingDB = trainingMod.TrainingDB;
+const classify = trainingMod.classify;
+const styleProfile = trainingMod.styleProfile;
+const chunkText = trainingMod.chunkText;
+
+const GENRE_SAMPLES = {
+  玄幻仙侠: '他盘膝坐在洞府之中，丹田内的灵气缓缓流转，灵根被那枚玉佩一点点撑开。宗门的长老曾说，修士若想在金丹之前结出元婴，必须先渡过三次天劫。少年是剑修，秘境深处的妖兽低吼，他握紧法宝，神识扫过四周，魔道的气息越来越近。',
+  都市异能: '他在地铁上刷着手机，银行卡余额只剩三位数。公司楼下那家咖啡店换了老板，集团总部的总裁今天要来视察，董事长亲自陪着。出租屋的外卖还没到，直播间里同事正和客户签合同。',
+  科幻末世: '舰队跃出虫洞，飞船的引擎在真空里没有声音。空间站的人工智能发出提示，基因序列出现了变异，量子计算机算出了末世的时间。避难所外，丧尸成群。',
+  悬疑灵异: '刑警蹲在凶案现场，法医把尸体翻过来，血迹已经干涸。线索指向那间祠堂，棺木上刻着诡异的纹路，报案人是个失踪多年的孩子。凶手留下了档案。',
+  历史军事: '将军跪在军帐外，皇帝赐下的诏书还带着墨香。朝廷里宰相与太子争权，边关烽火连天，粮草只够三日，战马死了大半，城池的兵符在御史手里。',
+  游戏竞技: '公会频道里有人喊副本缺人，他的装备等级不够，技能冷却还没好。排位赛的团战打到二十七分钟，教练在场边喊停，比分咬得很紧，野怪刷新了。',
+  言情甜宠: '她的心跳快得厉害，那个男生忽然伸手拥抱她，告白的话还没说完。男友的婚约是家里定的，女友的眼泪落在他手背上，暗恋了三年的人终于约她约会。',
+  古言宅斗: '嫡女在府邸里给嫡母请安，庶女站在廊下不敢出声。姨娘递上一盏茶，嬷嬷冷冷地看着侧妃。太后赐婚的旨意到了，皇嗣的事情再没人敢提。',
+};
+
+suite('store/training.js · classify()');
+
+Object.keys(GENRE_SAMPLES).forEach(function (genre) {
+  it('题材判定：' + genre + ' 样本 → ' + genre, function () {
+    const r = classify(GENRE_SAMPLES[genre]);
+    assert.equal(r.genre, genre, genre + ' 样本应判为该题材（实得 ' + r.genre + '）');
+    assert.gt(r.confidence, 0.2, 'confidence 应超过阈值，实得 ' + r.confidence);
+    assert.lte(r.confidence, 1, 'confidence 不超过 1');
+  });
+});
+
+it('无题材关键词的中性文本 → 综合素材', function () {
+  const r = classify('今天天气不错，我们出去走走吧。顺便买点东西回来，晚上想吃面条。');
+  assert.equal(r.genre, '综合素材', '中性文本不应硬归类');
+  assert.equal(r.confidence, 0, '最高分为 0 时 confidence 为 0');
+});
+
+it('返回结构：genreScores 覆盖全部题材、分数 0..1、tags 至多 5 个', function () {
+  const r = classify(GENRE_SAMPLES['玄幻仙侠']);
+  assert.equal(Object.keys(r.genreScores).length, 8, 'genreScores 应有 8 个题材');
+  Object.keys(r.genreScores).forEach(function (g) {
+    assert.between(r.genreScores[g], 0, 1, g + ' 分数应在 0..1');
+  });
+  assert.isArray(r.tags, 'tags 为数组');
+  assert.lte(r.tags.length, 5, 'tags 至多 5 个');
+  assert.isArray(r.tagDetail, 'tagDetail 为数组');
+});
+
+it('套路标签：重复出现「重生/前世/记忆碎片」→ 命中 重生流', function () {
+  const text = '他重生了。上一世他被骗得倾家荡产，重生回到三年前，睁开眼时记忆碎片还在，他记得前世的每一个细节。';
+  const r = classify(text);
+  assert.includes(r.tags, '重生流', '应识别出重生流，实得 ' + JSON.stringify(r.tags));
+  assert.gt(r.tagDetail[0].hits, 0, 'tagDetail 带命中次数');
+});
+
+it('阈值可调：threshold 提高到 1.1 → 回落到 综合素材', function () {
+  const r = classify(GENRE_SAMPLES['悬疑灵异'], 1.1);
+  assert.equal(r.genre, '综合素材', '最高分只有 1，阈值 1.1 时不应归类');
+});
+
+suite('store/training.js · chunkText()');
+
+it('空文本 / 纯空白 → 空数组', function () {
+  assert.deepEqual(chunkText(''), [], '空串');
+  assert.deepEqual(chunkText('   \n\n  \t '), [], '纯空白');
+  assert.deepEqual(chunkText('\r\n\r\n'), [], '只有换行');
+});
+
+it('短文本 → 单个分段', function () {
+  const c = chunkText('风从长街尽头吹过来。\n他站了一会儿。', 520);
+  assert.equal(c.length, 1, '短文本只有 1 段');
+  assert.includes(c[0], '风从长街尽头吹过来。', '内容完整');
+});
+
+it('多段落 → 每段不超过 size，且段落内容不丢不重', function () {
+  const paras = [];
+  for (let i = 0; i < 9; i++) paras.push('第' + i + '段：' + '风从长街尽头吹过来，把檐下的灯笼晃得厉害。'.repeat(4));
+  const text = paras.join('\n\n');
+  const chunks = chunkText(text, 520);
+  assert.gt(chunks.length, 1, '应切出多段');
+  chunks.forEach(function (c, i) { assert.lte(c.length, 520, '第 ' + i + ' 段长度 ' + c.length + ' 超过 size'); });
+  assert.equal(chunks.join('\n').replace(/\n/g, ''), paras.join('').replace(/\n/g, ''), '拼接后与原文一致（不丢字、不重复）');
+  paras.forEach(function (p) {
+    const hits = chunks.filter(function (c) { return c.indexOf(p) >= 0; }).length;
+    assert.equal(hits, 1, '段落开头「' + p.slice(0, 8) + '」应完整落在恰好 1 个分段里');
+  });
+});
+
+it('size 参数生效：size=50 时每段只装得下 2 个 20 字段落', function () {
+  const p = '甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉';
+  const chunks = chunkText([p, p, p].join('\n'), 50);
+  assert.equal(chunks.length, 2, '20+1+20=41 不超过 50，第三段落触发切分 → 2 段，实得 ' + chunks.length);
+  assert.equal(chunks[0].length, 41, '首段含两个段落');
+  assert.equal(chunks[1].length, 20, '次段含最后一个段落');
+});
+
+it('单段超长：按句读硬切为多段（不丢内容）', function () {
+  const big = '长'.repeat(800);
+  const chunks = chunkText(big, 520);
+  assert.equal(chunks.length, 2, '800 字 / 520 应切成 2 段，实得 ' + chunks.length);
+  assert.equal(chunks.join('').length, 800, '内容不丢失');
+  chunks.forEach(function (c) { assert.lte(c.length, 520, '每段不超过 size'); });
+});
+
+it('超长段落优先在句读处断开', function () {
+  const sentence = '他把青铜铃收进内袋，转身走进雨里。';
+  const big = sentence.repeat(60); // 1080 字，单段无换行
+  const chunks = chunkText(big, 200);
+  assert.gt(chunks.length, 4, '应切成多段，实得 ' + chunks.length);
+  chunks.forEach(function (c) {
+    assert.lte(c.length, 200, '每段不超过 size');
+    assert.match(c, /[。！？；]$/, '非末段应在句读处收尾：' + c.slice(-6));
+  });
+  assert.equal(chunks.join(''), big, '拼接后与原文一致');
+});
+
+it('null / undefined 输入返回空数组', function () {
+  assert.deepEqual(chunkText(null), [], 'null → []');
+  assert.deepEqual(chunkText(undefined), [], 'undefined → []');
+});
+
+it('CRLF 归一化', function () {
+  const c = chunkText('甲\r\n乙\r\n丙', 520);
+  assert.equal(c.length, 1, '单段');
+  assert.equal(c[0], '甲\n乙\n丙', '换行统一为 LF');
+  assert.notOk(/\r/.test(c[0]), '不应残留 CR');
+});
+
+suite('store/training.js · buildIndex() / search() / references()');
+
+function seedDB(label) {
+  const dir = tmpDir(label);
+  const settings = new Settings(path.join(dir, 'data'));
+  const db = new TrainingDB(path.join(dir, 'data'), null, settings);
+  const xuPara = '他盘膝坐下，丹田里的灵气顺着经脉走了一圈。宗门长老守在秘境之外，修士们握紧法宝，剑修的神识扫过整片山谷，妖兽伏在暗处，魔道的气息越来越近。那枚青铜铃挂在腰间，风一吹就响。';
+  const khPara = '舰队跃出虫洞，飞船引擎在真空里没有声音。空间站的人工智能开始计算基因序列，量子计算机给出末世的时间表，避难所外丧尸成群。';
+  const xu = [];
+  const kh = [];
+  for (let i = 0; i < 12; i++) xu.push(xuPara);
+  for (let i = 0; i < 8; i++) kh.push(khPara);
+  const a = db.importText({ name: '玄幻素材.txt', content: xu.join('\n\n') });
+  const b = db.importText({ name: '科幻素材.txt', content: kh.join('\n\n') });
+  return { db: db, a: a, b: b, dir: dir, settings: settings };
+}
+
+it('importText()：元数据 / 分段文件落盘 / list() 可见', function () {
+  const ctx = seedDB('training-import');
+  const a = ctx.a;
+  assert.match(a.id, /^doc_/, 'doc id 前缀');
+  assert.equal(a.name, '玄幻素材.txt', 'name');
+  assert.equal(a.category, '玄幻仙侠', '应归类为玄幻仙侠（实得 ' + a.category + '）');
+  assert.gt(a.chunkCount, 1, '长文应切成多段');
+  assert.equal(a.status, 'analyzed', 'status');
+  assert.equal(a.engine, 'heuristic', '离线启发式引擎标记');
+  assert.ok(a.summary && a.summary.length > 0, '生成摘要');
+  assert.isNum(a.stats.chars, 'styleProfile 统计存在');
+  const list = ctx.db.list();
+  assert.equal(list.length, 2, 'list 数量');
+  assert.equal(list[0].chunks, ctx.b.chunkCount, 'list 暴露 chunk 数（新导入在前）');
+  assert.throwsSync(function () { ctx.db.importText({ name: '空.txt', content: '   ' }); }, /文件内容为空/, '空内容应抛错');
+});
+
+it('buildIndex()：N / avgdl / postings 与 meta 一致', function () {
+  const ctx = seedDB('training-index');
+  const idx = ctx.db.buildIndex();
+  const expected = ctx.a.chunkCount + ctx.b.chunkCount;
+  assert.equal(idx.N, expected, 'N 应等于全部文档 chunk 总数');
+  assert.equal(idx.meta.length, expected, 'meta 长度与 N 一致');
+  assert.gt(idx.avgdl, 0, 'avgdl 大于 0');
+  assert.gt(idx.postings.size, 10, '词表规模应大于 10');
+  idx.meta.forEach(function (m) {
+    assert.ok(m.docId && typeof m.chunk === 'number', 'meta 带 docId/chunk');
+    assert.gt(m.len, 0, 'meta.len 大于 0');
+    assert.lte(m.preview.length, 121, 'preview 被截断');
+    assert.ok(m.category && m.name, 'meta 带 category/name');
+  });
+  assert.equal(ctx.db.ensureIndex(), ctx.db.index, 'ensureIndex 复用已建索引');
+});
+
+it('search()：命中关键词、score 降序、带原文片段', function () {
+  const ctx = seedDB('training-search');
+  ctx.db.buildIndex();
+  const hits = ctx.db.search('青铜铃');
+  assert.gt(hits.length, 0, '应命中「青铜铃」');
+  assert.includes(hits[0].text, '青铜铃', 'top1 原文包含关键词');
+  assert.gt(hits[0].score, 0, 'score 大于 0');
+  for (let i = 1; i < hits.length; i++) {
+    assert.gte(hits[i - 1].score, hits[i].score, '结果应按 score 降序');
+  }
+  assert.includes(hits[0].name, '玄幻', '命中来源文件正确');
+  const ku = ctx.db.search('量子计算机');
+  assert.gt(ku.length, 0, '另一个关键词也应命中');
+  assert.includes(ku[0].name, '科幻', '命中来源应是对应文档');
+});
+
+it('search()：无匹配 / 空查询 → 空数组，k 生效', function () {
+  const ctx = seedDB('training-search-empty');
+  ctx.db.buildIndex();
+  assert.deepEqual(ctx.db.search('橙汁面包巧克力'), [], '不存在的词返回空数组');
+  assert.deepEqual(ctx.db.search(''), [], '空查询返回空数组');
+  assert.deepEqual(ctx.db.search('   '), [], '纯空白查询返回空数组');
+  const hits = ctx.db.search('灵气', { k: 1 });
+  assert.gte(hits.length, 1, 'k=1 也应至少返回 1 条');
+  assert.lte(hits.length, 1, 'k=1 时最多 1 条');
+});
+
+it('search()：category 过滤生效（仅同题材或综合素材）', function () {
+  const ctx = seedDB('training-search-cat');
+  ctx.db.buildIndex();
+  assert.deepEqual(ctx.db.search('青铜铃', { category: '科幻末世' }), [], '跨题材应被过滤');
+  const own = ctx.db.search('青铜铃', { category: '玄幻仙侠' });
+  assert.gt(own.length, 0, '同题材可命中');
+  own.forEach(function (r) { assert.equal(r.category, '玄幻仙侠', '返回项题材一致'); });
+});
+
+it('references()：返回不超过 count 条，字段齐全，片段被截断', function () {
+  const ctx = seedDB('training-refs');
+  const refs = ctx.db.references({ genre: '玄幻仙侠', count: 4 });
+  assert.gt(refs.length, 0, '应返回参考片段');
+  assert.lte(refs.length, 4, '不超过 count');
+  refs.forEach(function (r) {
+    assert.ok(r.text && r.text.length > 0, 'text 非空');
+    assert.lte(r.text.length, 421, '片段被 truncate 到 420 字（含省略号）');
+    assert.ok(r.category, '带 category');
+    assert.ok(r.name, '带 name');
+  });
+  const all = ctx.db.references({ count: 8 });
+  assert.gt(all.length, 0, '不传 genre 也能取片段');
+});
+
+it('references()：空库返回空数组，extraQuery 仍可用', function () {
+  const dir = tmpDir('training-refs-empty');
+  const settings = new Settings(path.join(dir, 'data'));
+  const db = new TrainingDB(path.join(dir, 'data'), null, settings);
+  assert.deepEqual(db.references({ genre: '都市异能', count: 4 }), [], '空库返回空数组');
+  const seeded = seedDB('training-refs-query');
+  const refs = seeded.db.references({ genre: '玄幻仙侠', count: 2, extraQuery: '青铜铃' });
+  assert.gt(refs.length, 0, 'extraQuery 能取到片段');
+  assert.lte(refs.length, 2, 'extraQuery 下不超过 count');
+});
+
+it('ensureIndexManifest()：文档数 / 字数 / 分类统计', function () {
+  const ctx = seedDB('training-manifest');
+  const m = ctx.db.ensureIndexManifest();
+  assert.equal(m.docs, 2, '文档数');
+  assert.equal(m.chars, ctx.a.chars + ctx.b.chars, '总字数');
+  assert.equal(Object.keys(m.categories).reduce(function (s, k) { return s + m.categories[k]; }, 0), 2, '分类计数合计为 2');
+});
+
+it('remove()：删除元数据与分段文件', function () {
+  const ctx = seedDB('training-remove');
+  const chunkFile = path.join(ctx.dir, 'data', 'training', 'chunks', ctx.a.id + '.json');
+  assert.ok(fs.existsSync(chunkFile), '分段文件应存在');
+  ctx.db.remove(ctx.a.id);
+  assert.equal(ctx.db.list().length, 1, '元数据已删除');
+  assert.equal(ctx.db.get(ctx.a.id), null, 'get 返回 null');
+  assert.notOk(fs.existsSync(chunkFile), '分段文件应被删除');
+});
+
+suite('store/training.js · styleProfile()');
+
+it('统计合理：段落数 / 句数 / 对话占比 / 平均句长', function () {
+  const text = '风从长街尽头吹过来。\n\n他站了一会儿，没有说话。\n\n“走吧。”她说。\n\n雨还在下。';
+  const st = styleProfile(text);
+  assert.equal(st.paragraphs, 4, '段落数');
+  assert.gte(st.sentences, 4, '句数（按中文句末标点切分）');
+  assert.gt(st.chars, 20, '汉字计数');
+  assert.gt(st.avgSentence, 0, '平均句长大于 0');
+  assert.gt(st.avgParagraph, st.avgSentence, '平均段长应大于平均句长');
+  assert.gt(st.dialogueRatio, 0, '存在引号对话 → 对话占比大于 0');
+  assert.between(st.dialogueRatio, 0, 1, '对话占比在 0..1');
+  assert.between(st.uniqueCharRatio, 0, 1, '去重字占比在 0..1');
+  assert.equal(st.exclamationRate, 0, '无感叹号');
+});
+
+it('感叹 / 疑问率与空文本不产生 NaN', function () {
+  const st = styleProfile('真的吗？太好了！走吧？');
+  assert.gt(st.questionRate, 0, '疑问率大于 0');
+  assert.gt(st.exclamationRate, 0, '感叹率大于 0');
+  const empty = styleProfile('');
+  ['chars', 'sentences', 'paragraphs', 'avgSentence', 'avgParagraph', 'dialogueRatio', 'exclamationRate', 'questionRate', 'uniqueCharRatio']
+    .forEach(function (k) { assert.isNum(empty[k], '空文本时 ' + k + ' 应为 0 且不是 NaN'); });
+  assert.equal(empty.chars, 0, '空文本字数 0');
+});
+
+// ───────────────────────── ai/llm.js ─────────────────────────
+const llmMod = req('ai/llm.js');
+const AI = llmMod.AI;
+const extractJson = llmMod.extractJson;
+
+function makeSettings(label, patch) {
+  const dir = tmpDir(label);
+  const s = new Settings(path.join(dir, 'data'));
+  if (patch) s.patch(patch);
+  return s;
+}
+
+suite('ai/llm.js');
+
+it('无 API Key → mode 为 offline', function () {
+  const ai = new AI(makeSettings('llm-nokey'), null);
+  assert.equal(ai.apiReady, false, 'apiReady 为 false');
+  assert.equal(ai.mode, 'offline', '无 key 应走离线引擎');
+});
+
+it('engine 配置与 apiKey 的组合决定 mode', function () {
+  assert.equal(new AI(makeSettings('llm-a', { engine: 'auto', ai: { apiKey: 'sk-1' } }), null).mode, 'api', 'auto + key → api');
+  assert.equal(new AI(makeSettings('llm-b', { engine: 'api' }), null).mode, 'offline', 'api 但无 key → 回落 offline');
+  assert.equal(new AI(makeSettings('llm-c', { engine: 'offline', ai: { apiKey: 'sk-1' } }), null).mode, 'offline', 'offline 强制离线');
+  assert.equal(new AI(makeSettings('llm-d', { ai: { apiKey: '   ' } }), null).apiReady, false, '空白 key 视为未配置');
+});
+
+it('chapter() 离线产出：1500 字以上中文正文 + 标题 + 摘要', async function () {
+  const ai = new AI(makeSettings('llm-chapter'), null);
+  const ctx = {
+    meta: { title: '星海之上', protagonist: { name: '林亦', identity: 'x', goal: 'y' }, supporting: [{ name: '顾行舟', role: '对手' }] },
+    direction: '', style: {}, outline: [],
+  };
+  const res = await ai.chapter({
+    ctx: ctx,
+    outlineItem: { index: 1, title: '第1章 破局', goal: '引出核心矛盾', conflict: '当众被质疑', hook: '门外有人' },
+    targetWords: 2600,
+    refs: [],
+  });
+  assert.equal(res.engine, 'offline', '离线引擎标记');
+  assert.equal(res.title, '第1章 破局', '标题沿用大纲标题');
+  const cn = cjkCount(res.content);
+  assert.gt(cn, 1500, '正文汉字数应不少于 1500，实得 ' + cn);
+  assert.ok(res.summary && res.summary.length > 0, 'summary 非空');
+  assert.includes(res.content, '\n\n', '正文应为多段落');
+  assert.includes(res.content, '林亦', '正文使用主角名');
+  assert.includes(res.content, '顾行舟', '正文使用配角名');
+});
+
+it('chapter() 离线流式：onDelta 拼接结果等于最终正文', async function () {
+  const ai = new AI(makeSettings('llm-stream'), null);
+  let buf = '';
+  let calls = 0;
+  const res = await ai.chapter({
+    ctx: { meta: { title: 'T', protagonist: { name: '苏晚' }, supporting: [] } },
+    outlineItem: { index: 2, title: '第2章 夜行' },
+    targetWords: 1200,
+    refs: [],
+    onDelta: function (d) { calls++; buf += d; },
+  });
+  assert.gt(calls, 1, '应分多次推送增量');
+  assert.equal(buf, res.content, '增量拼接应等于完整正文');
+});
+
+it('plan() 离线产出：书名 / 题材 / 主角 / 12 章大纲', async function () {
+  const ai = new AI(makeSettings('llm-plan'), null);
+  const plan = await ai.plan({ direction: '都市异能：落魄职员翻盘', count: 12 });
+  assert.equal(plan.engine, 'offline', '离线引擎标记');
+  assert.ok(plan.title && plan.title.length >= 2, '书名非空：' + plan.title);
+  assert.ok(plan.genre, '题材非空');
+  assert.isArray(plan.tags, 'tags 为数组');
+  assert.gt(plan.tags.length, 0, '标签非空');
+  assert.gt(plan.synopsis.length, 20, '简介有实际内容');
+  assert.ok(plan.protagonist && plan.protagonist.name, '主角有名字');
+  assert.isArray(plan.outline, 'outline 为数组');
+  assert.equal(plan.outline.length, 12, '离线默认 12 章大纲');
+  assert.deepEqual(plan.outline.map(function (o) { return o.index; }), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], '大纲章号连续');
+});
+
+it('analyzeMaterial() 离线可用', async function () {
+  const ai = new AI(makeSettings('llm-material'), null);
+  const r = await ai.analyzeMaterial({ name: 'x.txt', sample: GENRE_SAMPLES['科幻末世'], category: '科幻末世' });
+  assert.equal(r.engine, 'offline', '离线标记');
+  assert.equal(r.category, '科幻末世', '沿用判定题材');
+  assert.isArray(r.tags, 'tags 为数组');
+  assert.ok(r.summary && r.summary.indexOf('离线') >= 0, '摘要标注离线引擎');
+});
+
+it('extractJson()：裸 JSON / 代码围栏 / 前后说明文字 / 尾逗号', function () {
+  assert.deepEqual(extractJson('{"a":1}'), { a: 1 }, '裸 JSON');
+  assert.deepEqual(extractJson('~~~json\n{"a":2}\n~~~'), { a: 2 }, 'wave 围栏');
+  assert.deepEqual(extractJson(FENCE + 'json\n{"a":3}\n' + FENCE), { a: 3 }, '三反引号 json 围栏');
+  assert.deepEqual(extractJson('好的，结果如下：\n{"a":4}\n以上。'), { a: 4 }, '前后夹带说明文字');
+  assert.deepEqual(extractJson('{"a":5,}'), { a: 5 }, '尾逗号可修复');
+  assert.deepEqual(extractJson('{"list":[1,2,],"b":{"c":6,}}'), { list: [1, 2], b: { c: 6 } }, '嵌套尾逗号');
+  assert.throwsSync(function () { extractJson(''); }, /模型返回为空/, '空文本应抛错');
+});
+
+it('cleanChapter()：去掉首行章标题与围栏、压缩空行', function () {
+  const ai = new AI(makeSettings('llm-clean'), null);
+  assert.equal(ai.cleanChapter('第3章 夜行\n雨下了一整夜。'), '雨下了一整夜。', '去掉章标题首行');
+  assert.equal(ai.cleanChapter(FENCE + '\n正文第一段。\n' + FENCE), '正文第一段。', '去掉围栏');
+  assert.equal(ai.cleanChapter('甲。\n\n\n\n乙。'), '甲。\n\n乙。', '压缩多余空行');
+  assert.equal(ai.cleanChapter('  '), '', '空白输入返回空串');
+});
+
+// ───────────────────────── ai/writer.js ─────────────────────────
+const writerMod = req('ai/writer.js');
+const Writer = writerMod.Writer;
+
+function seedWriter(label, opts) {
+  opts = opts || {};
+  const dir = tmpDir(label);
+  const settings = new Settings(path.join(dir, 'data'));
+  if (opts.patch) settings.patch(opts.patch);
+  const projects = new ProjectStore(path.join(dir, 'data'));
+  const training = new TrainingDB(path.join(dir, 'data'), null, settings);
+  if (opts.seedTraining) {
+    training.importText({
+      name: '玄幻素材.txt',
+      content: '宗门长老守在秘境之外，修士们握紧法宝，剑修的神识扫过山谷，丹田里的灵气流转。'.repeat(6)
+        + '\n\n' + '那枚青铜铃挂在腰间，风一吹就响。'.repeat(8),
+    });
+  }
+  const ai = new AI(settings, null);
+  const writer = new Writer({ ai: ai, projects: projects, training: training, settings: settings, logger: null });
+  const project = projects.create(opts.name || '星海之上');
+  return { dir: dir, settings: settings, projects: projects, training: training, ai: ai, writer: writer, project: project };
+}
+
+suite('ai/writer.js');
+
+it('planBook()：生成 meta + outline 并写回项目', async function () {
+  const ctx = seedWriter('writer-plan');
+  const r = await ctx.writer.planBook(ctx.project.id, { direction: '都市异能：落魄职员翻盘', chapters: 12 });
+  const meta = r.meta;
+  const outline = r.outline;
+  assert.ok(meta.title && meta.title.length >= 2, 'meta.title 非空');
+  assert.ok(meta.genre, 'meta.genre 非空');
+  assert.isArray(meta.tags, 'meta.tags 为数组');
+  assert.gt(meta.synopsis.length, 20, 'meta.synopsis 有实际内容');
+  assert.ok(meta.protagonist && meta.protagonist.name, 'meta.protagonist 有名字');
+  assert.isArray(meta.supporting, 'meta.supporting 为数组');
+
+  assert.gte(outline.length, 8, '大纲至少 8 章，实得 ' + outline.length);
+  outline.forEach(function (o, i) {
+    assert.equal(o.index, i + 1, '第 ' + (i + 1) + ' 条 index 应为 ' + (i + 1));
+    assert.ok(o.title, '章节标题非空');
+    assert.equal(typeof o.goal, 'string', 'goal 为字符串');
+    assert.equal(typeof o.conflict, 'string', 'conflict 为字符串');
+    assert.equal(typeof o.twist, 'string', 'twist 为字符串');
+    assert.equal(typeof o.hook, 'string', 'hook 为字符串');
+    assert.equal(o.status, 'planned', 'status 初始为 planned');
+  });
+
+  const stored = ctx.projects.get(ctx.project.id);
+  assert.equal(stored.direction, '都市异能：落魄职员翻盘', 'direction 写回项目');
+  assert.deepEqual(stored.meta.title, meta.title, 'meta 写回项目');
+  assert.equal(stored.outline.length, outline.length, 'outline 写回项目');
+});
+
+it('planBook()：未知项目抛「作品不存在」', async function () {
+  const ctx = seedWriter('writer-plan-missing');
+  await assert.rejects(ctx.writer.planBook('prj_nope', { direction: 'x' }), /作品不存在/, '未知项目应抛错');
+});
+
+it('writeChapters()：连写 2 章，章节号自增、字数达标、summary 存在', async function () {
+  const ctx = seedWriter('writer-write', { seedTraining: true });
+  const planEvents = [];
+  await ctx.writer.planBook(ctx.project.id, { direction: '都市异能：落魄职员翻盘', onEvent: function (e) { planEvents.push(e); } });
+  const events = [];
+  const res = await ctx.writer.writeChapters(ctx.project.id, { count: 2, onEvent: function (e) { events.push(e); } });
+  assert.equal(res.length, 2, '应写 2 章');
+  assert.deepEqual(res.map(function (r) { return r.index; }), [1, 2], '章节号从 1 连续自增');
+  res.forEach(function (r, i) {
+    assert.ok(r.title && r.title.length > 0, '第 ' + (i + 1) + ' 章有标题');
+    assert.gte(r.words, 1500, '第 ' + r.index + ' 章字数应不少于 1500，实得 ' + r.words);
+    assert.gte(cjkCount(r.content), 1500, '第 ' + r.index + ' 章汉字数应不少于 1500');
+  });
+
+  const stored = ctx.projects.get(ctx.project.id);
+  assert.equal(stored.chapters.length, 2, '项目内应有 2 章');
+  assert.deepEqual(stored.chapters.map(function (c) { return c.index; }), [1, 2], '章节按 index 排序存储');
+  stored.chapters.forEach(function (c) {
+    assert.equal(c.status, 'written', '第 ' + c.index + ' 章状态为 written');
+    assert.ok(c.summary && c.summary.length > 0, '第 ' + c.index + ' 章 summary 存在');
+    assert.gt(c.words, 0, '第 ' + c.index + ' 章 words 字段有效');
+    assert.equal(c.engine, 'offline', 'engine 标记为 offline');
+  });
+  assert.equal(ctx.projects.nextChapterIndex(ctx.project.id), 3, 'nextChapterIndex 前进到 3');
+  assert.equal(stored.stats.writtenChapters, 2, 'stats.writtenChapters');
+  assert.gt(stored.stats.totalWords, 3000, 'stats.totalWords 累加');
+
+  const starts = events.filter(function (e) { return e.type === 'chapter:start'; }).map(function (e) { return e.index; });
+  const dones = events.filter(function (e) { return e.type === 'chapter:done'; }).map(function (e) { return e.index; });
+  assert.deepEqual(starts, [1, 2], 'chapter:start 事件');
+  assert.deepEqual(dones, [1, 2], 'chapter:done 事件');
+  assert.gt(events.filter(function (e) { return e.type === 'chapter:delta'; }).length, 0, '应有 chapter:delta 流式事件');
+  assert.gt(planEvents.filter(function (e) { return e.type === 'phase'; }).length, 0, 'planBook 应发出 phase 事件');
+  assert.ok(planEvents.filter(function (e) { return e.type === 'phase'; })[0].text.length > 0, 'phase 事件带提示文案');
+});
+
+it('writeChapters() 再次调用：从第 2 章继续，不覆盖旧章', async function () {
+  const ctx = seedWriter('writer-continue');
+  await ctx.writer.planBook(ctx.project.id, { direction: '悬疑灵异：旧案重启' });
+  await ctx.writer.writeChapters(ctx.project.id, { count: 1 });
+  const again = await ctx.writer.writeChapters(ctx.project.id, { count: 1 });
+  assert.deepEqual(again.map(function (r) { return r.index; }), [2], '第二次从第 2 章开始');
+  const stored = ctx.projects.get(ctx.project.id);
+  assert.deepEqual(stored.chapters.map(function (c) { return c.index; }), [1, 2], '两章都在，未被覆盖');
+  assert.equal(ctx.projects.nextChapterIndex(ctx.project.id), 3, '再下一章为 3');
+});
+
+it('writeChapters()：未知项目抛「作品不存在」', async function () {
+  const ctx = seedWriter('writer-write-missing');
+  await assert.rejects(ctx.writer.writeChapters('prj_nope', { count: 1 }), /作品不存在/, '未知项目应抛错');
+});
+
+it('ensureOutline()：缺失章节自动补齐并标记 auto', async function () {
+  const ctx = seedWriter('writer-outline');
+  await ctx.writer.planBook(ctx.project.id, { direction: '游戏竞技：排位登顶' });
+  const before = ctx.projects.get(ctx.project.id).outline.length;
+  const need = before + 5;
+  const item = await ctx.writer.ensureOutline(ctx.project.id, need);
+  assert.equal(item.index, need, '补齐指定章号');
+  assert.equal(item.auto, true, '自动补齐标记 auto');
+  assert.equal(item.title.indexOf('第' + need + '章'), 0, '标题以章号开头');
+  assert.equal(ctx.projects.get(ctx.project.id).outline.length, before + 1, '大纲已写回项目');
+  const same = await ctx.writer.ensureOutline(ctx.project.id, 1);
+  assert.equal(same.index, 1, '已存在章节不重复追加');
+  assert.equal(ctx.projects.get(ctx.project.id).outline.length, before + 1, '大纲长度不变');
+});
+
+it('refsFor()：训练库有同题材素材时返回参考片段', async function () {
+  const ctx = seedWriter('writer-refs', { seedTraining: true });
+  await ctx.writer.planBook(ctx.project.id, { direction: '玄幻仙侠：宗门弃徒' });
+  const p = ctx.projects.get(ctx.project.id);
+  p.meta.genre = '玄幻仙侠';
+  const refs = ctx.writer.refsFor(p, { goal: '引出核心矛盾' });
+  assert.isArray(refs, 'refs 为数组');
+  assert.lte(refs.length, 4, '默认 refsCount 为 4');
+  refs.forEach(function (r) { assert.ok(r.text && r.text.length > 0, '片段有正文'); });
+});
+
+// ───────────────────────── browser/typing.js ─────────────────────────
+const typingMod = req('browser/typing.js');
+const buildSchedule = typingMod.buildSchedule;
+const typeHuman = typingMod.typeHuman;
+const typeShort = typingMod.typeShort;
+const PUNCT = typingMod.PUNCT;
+
+function mixText(n) {
+  const base = '他推开门，屋里很暗。桌上放着一杯冷水，已经凉透了；窗外的雨敲着铁皮棚。';
+  let s = '';
+  while (s.length < n) s += base;
+  return s.slice(0, n);
+}
+
+suite('browser/typing.js');
+
+it('buildSchedule()：延迟表长度与文本一致，均为正整数', function () {
+  const text = mixText(300);
+  const s = buildSchedule(text, { burstEvery: 1e6 });
+  assert.equal(s.delays.length, text.length, '每个字符一条延迟');
+  s.delays.forEach(function (d, i) {
+    assert.ok(Number.isInteger(d), '第 ' + i + ' 条延迟应为整数，实得 ' + d);
+    assert.gte(d, 1, '第 ' + i + ' 条延迟应为正数');
+  });
+  assert.isNum(s.totalMs, 'totalMs 为数字');
+  assert.gt(s.totalMs, 0, 'totalMs 大于 0');
+});
+
+it('totalMs 约等于各延迟之和（取整误差内）', function () {
+  const text = mixText(200);
+  const s = buildSchedule(text, { burstEvery: 1e6 });
+  const sum = s.delays.reduce(function (a, b) { return a + b; }, 0);
+  const diff = Math.abs(s.totalMs - sum);
+  assert.lte(diff, s.delays.length * 0.5 + 1, '取整误差应不超过 0.5ms/字符，实际差 ' + diff.toFixed(2));
+});
+
+it('标点停顿明显大于普通间隔', function () {
+  const text = mixText(400);
+  const s = buildSchedule(text, { burstEvery: 1e6 });
+  const punct = [];
+  const normal = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\n') continue;
+    if (PUNCT.has(ch)) punct.push(s.delays[i]);
+    else normal.push(s.delays[i]);
+  }
+  assert.gt(punct.length, 20, '样本应含足够标点，实得 ' + punct.length);
+  assert.gt(normal.length, 20, '样本应含足够普通字符');
+  const minPunct = Math.min.apply(null, punct);
+  const maxNormal = Math.max.apply(null, normal);
+  assert.gt(minPunct, maxNormal, '最快的标点停顿(' + minPunct + 'ms) 也应慢于最慢的普通间隔(' + maxNormal + 'ms)');
+  const avgPunct = punct.reduce(function (a, b) { return a + b; }, 0) / punct.length;
+  const avgNormal = normal.reduce(function (a, b) { return a + b; }, 0) / normal.length;
+  assert.gte(avgPunct, avgNormal * 2, '标点平均停顿至少是普通间隔的 2 倍（' + avgPunct.toFixed(0) + ' vs ' + avgNormal.toFixed(0) + '）');
+});
+
+it('换行段落停顿大于标点停顿', function () {
+  const text = '风从长街尽头吹过来。\n他站了一会儿。\n雨还在下。\n灯灭了。';
+  const s = buildSchedule(text, { burstEvery: 1e6 });
+  const nl = [];
+  const punct = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') nl.push(s.delays[i]);
+    else if (PUNCT.has(text[i])) punct.push(s.delays[i]);
+  }
+  assert.equal(nl.length, 3, '应有 3 个换行');
+  assert.gt(Math.min.apply(null, nl), Math.max.apply(null, punct), '换行停顿应大于任何标点停顿');
+  assert.gte(Math.min.apply(null, nl), 620, '换行停顿下限 620ms');
+});
+
+it('总时长合理：每字平均耗时落在真人打字区间', function () {
+  const text = mixText(500);
+  const s = buildSchedule(text, {});
+  const perChar = s.totalMs / text.length;
+  assert.between(perChar, 46, 400, '平均每字 ' + perChar.toFixed(1) + 'ms 应落在 46~400ms');
+  assert.gte(s.totalMs, text.length * 46, '总时长不小于理论下限');
+});
+
+it('burst：每 burstEvery 个字符追加一次长停顿', function () {
+  const text = mixText(300);
+  const s = buildSchedule(text, { burstEvery: 50, burstPauseMs: 900 });
+  const big = [];
+  s.delays.forEach(function (d, i) { if (d > 800) big.push(i); });
+  assert.deepEqual(big, [50, 100, 150, 200, 250], '长停顿应出现在 burst 位点上');
+});
+
+it('自定义参数生效（baseDelayMs 越小越快）', function () {
+  const text = mixText(120);
+  const slow = buildSchedule(text, { baseDelayMs: 120, jitterMs: 10, burstEvery: 1e6 });
+  const fast = buildSchedule(text, { baseDelayMs: 10, jitterMs: 5, burstEvery: 1e6 });
+  assert.gt(slow.totalMs, fast.totalMs * 2, '基准延迟翻倍后总时长应明显更长');
+});
+
+it('PUNCT 集合包含常用中文标点', function () {
+  ['，', '。', '、', '；', '：', '！', '？', '…', '—'].forEach(function (ch) {
+    assert.ok(PUNCT.has(ch), 'PUNCT 应包含 ' + ch);
+  });
+  assert.notOk(PUNCT.has('a'), '普通字母不在标点集合内');
+});
+
+it('typeHuman()：逐字插入、进度回调、结束后返回 typed', async function () {
+  const text = '林亦推开门。';
+  let inserted = '';
+  let keys = 0;
+  const cdp = {
+    insertText: async function (t) { inserted += t; },
+    key: async function () { keys++; },
+    send: async function () {},
+  };
+  const progress = [];
+  const res = await typeHuman(cdp, text, { speed: 2000, mistakeRate: 0 }, { onProgress: function (p) { progress.push(p); } });
+  assert.equal(res.typed, text.length, 'typed 计数');
+  assert.equal(res.aborted, false, '未中断');
+  assert.equal(inserted, text, '插入内容与原文一致');
+  assert.equal(keys, 0, '无误字时不应有退格');
+  assert.gt(progress.length, 0, '应有进度回调');
+  assert.deepEqual(progress[progress.length - 1], { typed: text.length, total: text.length, percent: 100 }, '最后一次进度为 100%');
+});
+
+it('typeHuman()：isAborted 立即中断，不再输入', async function () {
+  let inserted = '';
+  const cdp = {
+    insertText: async function (t) { inserted += t; },
+    key: async function () {},
+    send: async function () {},
+  };
+  const res = await typeHuman(cdp, '一二三四五', { speed: 2000 }, { isAborted: function () { return true; } });
+  assert.equal(res.aborted, true, 'aborted 标记');
+  assert.equal(res.typed, 0, '未输入任何字符');
+  assert.equal(inserted, '', 'insertText 未被调用');
+});
+
+it('typeHuman()：mistakeRate=1 时每个汉字先打错再退格', async function () {
+  const text = '天地';
+  let backspaces = 0;
+  const cdp = {
+    insertText: async function () {},
+    key: async function (name) { if (name === 'Backspace') backspaces++; },
+    send: async function () {},
+  };
+  const res = await typeHuman(cdp, text, { speed: 2000, mistakeRate: 1, jitterMs: 0, baseDelayMs: 1, punctuationPauseMs: 1 }, {});
+  assert.equal(backspaces, 2, '每个汉字一次退格，实得 ' + backspaces);
+  assert.equal(res.typed, 2, '最终仍输入 2 个字符');
+});
+
+it('typeShort()：短文本快速输入并返回输入内容', async function () {
+  let inserted = '';
+  const cdp = {
+    insertText: async function (t) { inserted += t; },
+    key: async function () {},
+    send: async function () {},
+  };
+  const out = await typeShort(cdp, '第1章 破局');
+  assert.equal(out, '第1章 破局', '返回输入内容');
+  assert.equal(inserted, '第1章 破局', '逐字插入完整');
+});
+
+// ───────────────────────── 运行器 ─────────────────────────
+
+// ───────────────────────── util/textfile.js ─────────────────────────
+const textfile = req('util/textfile.js');
+const detectEncoding = textfile.detectEncoding;
+const decodeBuffer = textfile.decodeBuffer;
+const readTextFile = textfile.readTextFile;
+const hashText = textfile.hashText;
+
+// '中文测试：风从长街上吹过，雨落在青石板上。' 的 GBK/GB18030 字节
+// （手工构造字节数组，避免为单元测试引入第三方编码库；这串字节不是合法 UTF-8）
+const GBK_TEXT = '中文测试：风从长街上吹过，雨落在青石板上。';
+const GBK_BYTES = Buffer.from([
+  0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4, 0xa3, 0xba, 0xb7, 0xe7, 0xb4, 0xd3, 0xb3, 0xa4,
+  0xbd, 0xd6, 0xc9, 0xcf, 0xb4, 0xb5, 0xb9, 0xfd, 0xa3, 0xac, 0xd3, 0xea, 0xc2, 0xe4, 0xd4, 0xda,
+  0xc7, 0xe0, 0xca, 0xaf, 0xb0, 0xe5, 0xc9, 0xcf, 0xa1, 0xa3,
+]);
+const UTF8_BOM_BYTES = Buffer.from([0xef, 0xbb, 0xbf]);
+
+function writeTmpFile(label, buf) {
+  const file = path.join(tmpDir(label), '素材.txt');
+  fs.writeFileSync(file, buf);
+  return file;
+}
+/** 16 位字节序翻转（Node 只有 utf16le，构造 BE 样本用） */
+function swap16(buf) {
+  const out = Buffer.alloc(buf.length - (buf.length % 2));
+  for (let i = 0; i + 1 < buf.length; i += 2) { out[i] = buf[i + 1]; out[i + 1] = buf[i]; }
+  return out;
+}
+
+suite('util/textfile.js · detectEncoding() / decodeBuffer()');
+
+it('UTF-8 无 BOM：判为 utf-8，中文原样解出，置信度为 1', function () {
+  const buf = Buffer.from('风从长街上吹过，雨落在青石板上。', 'utf8');
+  const det = detectEncoding(buf);
+  assert.equal(det.encoding, 'utf-8', '编码');
+  assert.equal(det.bom, false, '无 BOM');
+  assert.equal(det.score, 1, '严格 UTF-8 解码的置信度应为 1');
+  assert.includes(det.reason, 'utf8', 'reason 记录判定路径：' + det.reason);
+  const dec = decodeBuffer(buf);
+  assert.equal(dec.text, '风从长街上吹过，雨落在青石板上。', '解码文本');
+  assert.equal(dec.encoding, 'utf-8', 'decodeBuffer.encoding');
+});
+
+it('BOM 识别：UTF-8 / UTF-16LE / UTF-16BE 都返回 bom=true', function () {
+  const u8 = Buffer.concat([UTF8_BOM_BYTES, Buffer.from('中文', 'utf8')]);
+  const d8 = detectEncoding(u8);
+  assert.equal(d8.encoding, 'utf-8', 'UTF-8 BOM');
+  assert.equal(d8.bom, true, 'UTF-8 bom 标记');
+  assert.equal(decodeBuffer(u8).text, '中文', 'UTF-8 BOM 内容解出');
+  assert.notEqual(decodeBuffer(u8).text.charCodeAt(0), 0xfeff, 'UTF-8 BOM 必须被剥掉');
+
+  const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('中文素材', 'utf16le')]);
+  const dle = detectEncoding(le);
+  assert.equal(dle.encoding, 'utf-16le', 'UTF-16LE BOM');
+  assert.equal(dle.bom, true, 'UTF-16LE bom 标记');
+  assert.equal(decodeBuffer(le).text, '中文素材', 'UTF-16LE 内容解出');
+  assert.notEqual(decodeBuffer(le).text.charCodeAt(0), 0xfeff, 'UTF-16LE BOM 必须被剥掉');
+
+  const be = Buffer.concat([Buffer.from([0xfe, 0xff]), swap16(Buffer.from('中文素材', 'utf16le'))]);
+  const dbe = detectEncoding(be);
+  assert.equal(dbe.encoding, 'utf-16be', 'UTF-16BE BOM');
+  assert.equal(dbe.bom, true, 'UTF-16BE bom 标记');
+  assert.equal(decodeBuffer(be).text, '中文素材', 'UTF-16BE 内容解出');
+});
+
+it('GBK 字节：严格 UTF-8 解码失败 → 回落 gb18030 并解出正确中文', function () {
+  const det = detectEncoding(GBK_BYTES);
+  assert.equal(det.encoding, 'gb18030', '编码应判为 gb18030');
+  assert.equal(det.bom, false, '无 BOM');
+  assert.includes(det.reason, 'gb18030', 'reason 应记录回落路径：' + det.reason);
+  assert.gt(det.score, 0.5, '置信度应偏高，实得 ' + det.score);
+  const dec = decodeBuffer(GBK_BYTES);
+  assert.equal(dec.text, GBK_TEXT, 'GBK 中文应正确解出');
+  assert.equal(dec.encoding, 'gb18030', 'decodeBuffer.encoding');
+});
+
+it('无 BOM 的 UTF-16（纯 ASCII 内容）按 NUL 分布识别', function () {
+  const le = Buffer.from('novel studio sample', 'utf16le');
+  const dle = detectEncoding(le);
+  assert.equal(dle.encoding, 'utf-16le', '奇数位 NUL → utf-16le，实得 ' + dle.encoding);
+  assert.equal(dle.bom, false, '无 BOM');
+  assert.equal(decodeBuffer(le).text, 'novel studio sample', '内容解出');
+
+  const be = swap16(Buffer.from('novel studio sample', 'utf16le'));
+  assert.equal(detectEncoding(be).encoding, 'utf-16be', '偶数位 NUL → utf-16be');
+  assert.equal(decodeBuffer(be).text, 'novel studio sample', 'BE 内容解出');
+});
+
+it('无 BOM 的 UTF-16（中文内容）：utf-8 / gb18030 都失败后兜底识别', function () {
+  const text = '第一章 雨夜归人\r\n风从长街尽头吹过来，他把伞收起来，走进雨里。\r\n“走吧。”她说。\r\n';
+  const buf = Buffer.from(text, 'utf16le'); // 中文 UTF-16 几乎没有 0x00，NUL 启发式抓不到
+  const det = detectEncoding(buf);
+  assert.equal(det.bom, false, '无 BOM');
+  assert.equal(det.encoding, 'utf-16le', '应兜底判为 utf-16le，实得 ' + det.encoding);
+  assert.includes(det.reason, 'utf16', 'reason 记录兜底路径：' + det.reason);
+  const dec = decodeBuffer(buf);
+  assert.equal(dec.text, text.replace(/\r\n/g, '\n'), '中文内容正确解出且换行已归一');
+});
+
+it('换行归一：CRLF 与孤立 CR 统一成 LF', function () {
+  const dec = decodeBuffer(Buffer.from('甲\r\n乙\r丙\n丁', 'utf8'));
+  assert.equal(dec.text, '甲\n乙\n丙\n丁', '换行应统一为 LF');
+  assert.notOk(/\r/.test(dec.text), '不应残留 CR');
+});
+
+it('空输入：空 Buffer / 空字符串都返回空文本且不抛错', function () {
+  assert.deepEqual(decodeBuffer(Buffer.alloc(0)), { text: '', encoding: 'utf-8', bom: false }, '空 Buffer');
+  assert.deepEqual(decodeBuffer(''), { text: '', encoding: 'utf-8', bom: false }, '空字符串');
+  assert.equal(detectEncoding(Buffer.alloc(0)).score, 1, '空输入置信度为 1');
+});
+
+suite('util/textfile.js · readTextFile() / hashText()');
+
+it('readTextFile()：GBK 文件读成中文，bytes 为真实字节数', function () {
+  const file = writeTmpFile('textfile-gbk', GBK_BYTES);
+  const info = readTextFile(file);
+  assert.equal(info.text, GBK_TEXT, 'GBK 文件内容');
+  assert.equal(info.encoding, 'gb18030', '编码');
+  assert.equal(info.bytes, GBK_BYTES.length, 'bytes 为原始字节数');
+  assert.equal(info.invalid, false, '两种编码至少有一种能干净解码');
+});
+
+it('readTextFile()：UTF-8-BOM / UTF-16LE 文件与空文件', function () {
+  const f1 = writeTmpFile('textfile-u8bom', Buffer.concat([UTF8_BOM_BYTES, Buffer.from('第一章 破局', 'utf8')]));
+  const i1 = readTextFile(f1);
+  assert.equal(i1.text, '第一章 破局', 'UTF-8 BOM 文件内容');
+  assert.equal(i1.encoding, 'utf-8', 'UTF-8 BOM 编码');
+  assert.notEqual(i1.text.charCodeAt(0), 0xfeff, 'BOM 已剥离');
+
+  const f2 = writeTmpFile('textfile-u16', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('第二章 夜雨', 'utf16le')]));
+  const i2 = readTextFile(f2);
+  assert.equal(i2.text, '第二章 夜雨', 'UTF-16LE 文件内容');
+  assert.equal(i2.encoding, 'utf-16le', 'UTF-16LE 编码');
+  assert.equal(i2.bytes, f2 ? fs.statSync(f2).size : -1, 'bytes 与文件大小一致');
+
+  const f3 = writeTmpFile('textfile-empty', Buffer.alloc(0));
+  const i3 = readTextFile(f3);
+  assert.equal(i3.text, '', '空文件 text 为空串');
+  assert.equal(i3.bytes, 0, '空文件 bytes 为 0');
+  assert.equal(i3.invalid, false, '空文件不算 invalid');
+});
+
+it('hashText()：与换行风格、首尾空白无关，内容不同则不同', function () {
+  const crypto = require('crypto');
+  const a = hashText('甲\r\n乙\r\n丙');
+  const b = hashText('甲\n乙\n丙');
+  const c = hashText('\n\n  甲\n乙\n丙  \n\t');
+  assert.equal(a, b, 'CRLF 与 LF 应得到同一哈希');
+  assert.equal(b, c, '首尾空白不影响哈希');
+  assert.match(a, /^[0-9a-f]{64}$/, 'sha256 十六进制');
+  assert.equal(a, crypto.createHash('sha256').update('甲\n乙\n丙', 'utf8').digest('hex'), '等于规范化文本的 sha256');
+  assert.notEqual(hashText('甲\n乙\n丁'), a, '内容不同哈希不同');
+  assert.notEqual(hashText(''), a, '空文本哈希不同');
+  assert.equal(hashText(''), hashText('   \n '), '空与纯空白视为同一（都归一为空）');
+});
+
+it('大文件（约 2MB）解码与哈希性能可接受', function () {
+  const para = '风从长街尽头吹过来，他把伞收起来，走进雨里。铁皮棚被雨点敲得乱响。\n';
+  let text = '';
+  while (text.length < 2 * 1024 * 1024) text += para;
+  const buf = Buffer.from(text, 'utf8');
+  const t0 = Date.now();
+  const det = detectEncoding(buf);
+  const dec = decodeBuffer(buf);
+  const h = hashText(dec.text);
+  const cost = Date.now() - t0;
+  assert.equal(det.encoding, 'utf-8', '大文件编码');
+  assert.equal(dec.text.length, text.length, '解码长度一致');
+  assert.match(h, /^[0-9a-f]{64}$/, '哈希格式');
+  assert.lt(cost, 5000, '2MB 解码 + 哈希应远快于 5s，实际 ' + cost + 'ms');
+});
+
+// ───────────────────────── store/training.js · 内容去重 ─────────────────────────
+function seedDedupDB(label) {
+  const dir = tmpDir(label);
+  const settings = new Settings(path.join(dir, 'data'));
+  const db = new TrainingDB(path.join(dir, 'data'), null, settings);
+  return { db: db, dir: dir, settings: settings, chunkDir: path.join(dir, 'data', 'training', 'chunks') };
+}
+
+suite('store/training.js · 内容去重');
+
+it('importText()：同内容二次导入返回 duplicated，不入库、不重复分段', function () {
+  const ctx = seedDedupDB('dedup-basic');
+  const text = '他推开门，屋里很暗。\n桌上放着一杯冷水，已经凉透了。';
+  const first = ctx.db.importText({ name: 'a.txt', content: text });
+  assert.equal(first.duplicated, undefined, '首次导入不带 duplicated 标记');
+  const filesBefore = fs.readdirSync(ctx.chunkDir).length;
+
+  const second = ctx.db.importText({ name: 'a-副本.txt', content: text });
+  assert.equal(second.duplicated, true, '第二次应标记 duplicated');
+  assert.equal(second.id, first.id, '返回的是已有文档 id');
+  assert.equal(second.name, 'a.txt', '返回的是已有文档名');
+  assert.equal(ctx.db.list().length, 1, 'docs 数量不变');
+  assert.equal(ctx.db.get(first.id).name, 'a.txt', '已有文档没有被改名');
+  assert.equal(fs.readdirSync(ctx.chunkDir).length, filesBefore, '没有多写分段文件');
+});
+
+it('重复导入不使索引失效（index 引用保持不变）', function () {
+  const ctx = seedDedupDB('dedup-index');
+  const content = '青铜铃挂在腰间，风一吹就响。他握紧法宝，退入秘境。';
+  ctx.db.importText({ name: 'x.txt', content: content });
+  const idx = ctx.db.buildIndex();
+  const before = ctx.db.index;
+  assert.ok(before && before.N > 0, '索引已建立');
+
+  const dup = ctx.db.importText({ name: 'x2.txt', content: content });
+  assert.equal(dup.duplicated, true, '判定为重复');
+  assert.equal(ctx.db.index, before, 'index 引用不变（未失效）');
+  assert.equal(ctx.db.index.N, idx.N, 'index.N 不变');
+  assert.equal(ctx.db.search('青铜铃').length > 0, true, '旧索引仍可检索');
+});
+
+it('importText()：换行风格不同但内容一致也算重复', function () {
+  const ctx = seedDedupDB('dedup-crlf');
+  const a = ctx.db.importText({ name: 'lf.txt', content: '甲\n乙\n丙' });
+  const dup = ctx.db.importText({ name: 'crlf.txt', content: '甲\r\n乙\r\n丙' });
+  assert.equal(dup.duplicated, true, 'CRLF / LF 归一后内容相同');
+  assert.equal(dup.id, a.id, '命中的是同一篇');
+  assert.equal(ctx.db.list().length, 1, '仍然只有 1 篇');
+});
+
+it('doc / list() / hashIndex 暴露 hash 与 encoding', function () {
+  const ctx = seedDedupDB('dedup-fields');
+  const doc = ctx.db.importText({ name: 'gbk素材.txt', content: GBK_TEXT, encoding: 'gb18030', bytes: GBK_BYTES.length });
+  assert.equal(doc.encoding, 'gb18030', 'doc.encoding');
+  assert.equal(doc.encodingLabel, 'GB18030', 'doc.encodingLabel');
+  assert.equal(doc.hash, hashText(GBK_TEXT), 'doc.hash 为内容 sha256');
+  assert.equal(ctx.db.hashIndex.get(doc.id), doc.hash, 'hashIndex 记录 docId → hash');
+
+  const row = ctx.db.list()[0];
+  assert.equal(row.encoding, 'gb18030', 'list().encoding');
+  assert.equal(row.encodingLabel, 'GB18030', 'list().encodingLabel');
+  assert.equal(row.hash, doc.hash, 'list().hash');
+
+  const plain = ctx.db.importText({ name: 'utf8素材.txt', content: '另一段完全不同的素材内容，用来校验默认编码。' });
+  assert.equal(plain.encoding, 'utf-8', '不传 encoding 时默认 utf-8');
+  assert.equal(plain.encodingLabel, 'UTF-8', '默认编码标签');
+  assert.equal(ctx.db.list().length, 2, '两篇不同素材都在库中');
+});
+
+it('显式传入 hash 时按 hash 去重（正文不同也算重复）', function () {
+  const ctx = seedDedupDB('dedup-explicit');
+  const a = ctx.db.importText({ name: 'a.txt', content: '第一段内容甲乙丙丁。', hash: 'deadbeef' });
+  assert.equal(a.hash, 'deadbeef', '使用外部传入的 hash');
+  const b = ctx.db.importText({ name: 'b.txt', content: '完全不同的第二段。', hash: 'deadbeef' });
+  assert.equal(b.duplicated, true, '同 hash 判重');
+  assert.equal(b.id, a.id, '命中已有文档');
+  assert.equal(ctx.db.list().length, 1, '未新增');
+});
+
+it('remove() 同步清理 hashIndex，删除后同内容可重新导入', function () {
+  const ctx = seedDedupDB('dedup-remove');
+  const doc = ctx.db.importText({ name: 'r.txt', content: '要被删除的素材内容，独一无二。' });
+  assert.equal(ctx.db.hashIndex.has(doc.id), true, '入库后有映射');
+  assert.equal(ctx.db.importText({ name: 'r2.txt', content: '要被删除的素材内容，独一无二。' }).duplicated, true, '先确认能判重');
+
+  ctx.db.remove(doc.id);
+  assert.equal(ctx.db.hashIndex.has(doc.id), false, 'hashIndex 已清理');
+  assert.equal(ctx.db.list().length, 0, '文档已删除');
+  const back = ctx.db.importText({ name: 'r3.txt', content: '要被删除的素材内容，独一无二。' });
+  assert.notOk(back.duplicated, '删除后可以重新入库');
+  assert.equal(ctx.db.list().length, 1, '重新入库成功');
+});
+
+it('新实例从 docs.json 恢复 hashIndex，重启后仍能去重', function () {
+  const dir = tmpDir('dedup-reload');
+  const settings = new Settings(path.join(dir, 'data'));
+  const db1 = new TrainingDB(path.join(dir, 'data'), null, settings);
+  const doc = db1.importText({ name: 'keep.txt', content: '重启以后也要认得这篇素材，别重复入库。' });
+
+  const db2 = new TrainingDB(path.join(dir, 'data'), null, settings);
+  assert.equal(db2.docs.length, 1, '新实例读到 1 篇');
+  assert.equal(db2.hashIndex.get(doc.id), doc.hash, '构造时从 doc.hash 恢复映射');
+  const dup = db2.importText({ name: 'keep2.txt', content: '重启以后也要认得这篇素材，别重复入库。' });
+  assert.equal(dup.duplicated, true, '重启后仍判重');
+  assert.equal(db2.list().length, 1, '未新增');
+});
+
+
+suite('ai/providers.js · 预设与服务商解析');
+
+it('预设列表覆盖常见服务商，且都带 baseUrl 与模型', function () {
+  const { PRESETS, getPreset, makeProvider } = req('ai/providers.js');
+  assert.gte(PRESETS.length, 8, '至少 8 个预设');
+  PRESETS.forEach(function (p) {
+    assert.ok(p.id && p.name, '预设要有 id 与 name：' + p.id);
+    assert.ok(p.protocol === 'openai' || p.protocol === 'anthropic', '协议只能是 openai / anthropic：' + p.id);
+    assert.ok(typeof p.baseUrl === 'string', p.id + ' 要有 baseUrl 字段');
+    assert.ok(Array.isArray(p.models), p.id + ' 要有 models 数组');
+  });
+  assert.equal(getPreset('deepseek').protocol, 'openai', 'deepseek 走 openai 协议');
+  assert.equal(getPreset('anthropic').protocol, 'anthropic', 'anthropic 走 messages 协议');
+  const made = makeProvider('qwen');
+  assert.equal(made.id, 'qwen');
+  assert.ok(made.baseUrl.indexOf('dashscope') >= 0, 'qwen 预设带 DashScope 地址');
+  assert.ok(made.model, '预填第一个模型');
+  const custom = makeProvider('custom');
+  assert.ok(custom.id.indexOf('custom_') === 0, '自定义服务商 id 带时间戳，避免重复');
+  assert.equal(custom.baseUrl, '', '自定义默认空地址');
+});
+
+suite('ai/llm.js · 多服务商切换与协议适配');
+
+function makeAI(label, aiPatch) {
+  const dir = tmpDir(label);
+  const settings = new Settings(path.join(dir, 'data'));
+  if (aiPatch) settings.patch({ ai: aiPatch });
+  const { AI } = req('ai/llm.js');
+  return { ai: new AI(settings, null), settings: settings };
+}
+
+it('active() 按 ai.provider 选中对应服务商', function () {
+  const ctx = makeAI('ai-active', {
+    provider: 'qwen',
+    providers: [
+      { id: 'deepseek', name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'k1', model: 'deepseek-chat' },
+      { id: 'qwen', name: '通义千问', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'k2', model: 'qwen-plus' },
+    ],
+  });
+  const p = ctx.ai.active();
+  assert.equal(p.id, 'qwen', '选中 qwen');
+  assert.equal(p.model, 'qwen-plus');
+  assert.equal(ctx.ai.apiReady, true, '有 Key 即视为可用');
+  assert.equal(ctx.ai.mode, 'api', '自动模式且配置完整 → api');
+});
+
+it('active() 在没有 providers 时回落到顶层 baseUrl/apiKey/model', function () {
+  const ctx = makeAI('ai-fallback', {
+    provider: 'legacy',
+    providers: [],
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    apiKey: 'ollama',
+    model: 'qwen2.5:7b',
+  });
+  const p = ctx.ai.active();
+  assert.equal(p.baseUrl, 'http://127.0.0.1:11434/v1', '回落顶层 baseUrl');
+  assert.equal(p.model, 'qwen2.5:7b');
+  assert.equal(p.protocol, 'openai', '默认 openai 协议');
+});
+
+it('buildRequest 生成 OpenAI 兼容请求', function () {
+  const ctx = makeAI('ai-req-openai', {
+    provider: 'deepseek',
+    providers: [{ id: 'deepseek', name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1/', apiKey: 'sk-1', model: 'deepseek-chat' }],
+  });
+  const r = ctx.ai.buildRequest(ctx.ai.active(), { system: 'SYS', user: 'USR', temperature: 0.7, maxTokens: 100, stream: true, json: true });
+  assert.equal(r.url, 'https://api.deepseek.com/v1/chat/completions', '拼出 /chat/completions，且去掉多余斜杠');
+  assert.equal(r.headers.Authorization, 'Bearer sk-1', 'Authorization 头');
+  assert.equal(r.body.messages.length, 2, 'system + user 两条');
+  assert.equal(r.body.messages[0].role, 'system');
+  assert.deepEqual(r.body.response_format, { type: 'json_object' }, 'json 模式带 response_format');
+  assert.equal(r.body.stream, true);
+});
+
+it('buildRequest 生成 Anthropic messages 请求', function () {
+  const ctx = makeAI('ai-req-anthropic', {
+    provider: 'anthropic',
+    providers: [{ id: 'anthropic', name: 'Claude', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant', model: 'claude-sonnet-4-20250514' }],
+  });
+  const r = ctx.ai.buildRequest(ctx.ai.active(), { system: 'SYS', user: 'USR', temperature: 0.5, maxTokens: 200, stream: false });
+  assert.equal(r.url, 'https://api.anthropic.com/v1/messages', '走 /messages');
+  assert.equal(r.headers['x-api-key'], 'sk-ant', 'x-api-key 头');
+  assert.ok(r.headers['anthropic-version'], '带 anthropic-version');
+  assert.notOk(r.headers.Authorization, '不应该有 Bearer 头');
+  assert.equal(r.body.system, 'SYS', 'system 独立字段');
+  assert.equal(r.body.messages.length, 1, 'messages 里只有 user');
+});
+
+it('parseFull / parseStreamChunk 能解析两种协议的返回', function () {
+  const ctx = makeAI('ai-parse', {});
+  assert.equal(ctx.ai.parseFull('openai', { choices: [{ message: { content: '甲' } }] }), '甲');
+  assert.equal(ctx.ai.parseFull('anthropic', { content: [{ type: 'text', text: '乙' }, { type: 'text', text: '丙' }] }), '乙丙');
+  assert.equal(ctx.ai.parseStreamChunk('openai', JSON.stringify({ choices: [{ delta: { content: 'x' } }] })), 'x');
+  assert.equal(ctx.ai.parseStreamChunk('anthropic', JSON.stringify({ type: 'content_block_delta', delta: { text: 'y' } })), 'y');
+  assert.equal(ctx.ai.parseStreamChunk('openai', 'not-json'), '', '坏分片不抛错');
+});
+
+it('未配置 Base URL 时给出明确错误', async function () {
+  const ctx = makeAI('ai-nourl', {
+    provider: 'blank',
+    providers: [{ id: 'blank', name: '空白', protocol: 'openai', baseUrl: '', apiKey: 'k', model: 'm' }],
+  });
+  let err = null;
+  try { await ctx.ai.chat({ system: 's', user: 'u' }); } catch (e) { err = e; }
+  assert.ok(err, '应该抛错');
+  assert.includes(err.message, 'Base URL', '错误信息要指向 Base URL');
+});
+
+suite('store/settings.js · 服务商迁移');
+
+it('旧配置（只有顶层字段）自动生成一条 providers', function () {
+  const dir = tmpDir('migrate');
+  const dataDir = path.join(dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
+    ai: { provider: 'demo', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-old', model: 'demo-model' },
+  }), 'utf8');
+  const s = new Settings(dataDir);
+  const ai = s.get('ai');
+  assert.equal(ai.providers.length, 1, '生成 1 条');
+  assert.equal(ai.providers[0].apiKey, 'sk-old', '迁移时带上旧 Key');
+  assert.equal(ai.providers[0].baseUrl, 'https://api.example.com/v1');
+  assert.equal(ai.provider, 'demo', '沿用旧配置里的 provider id');
+  assert.equal(s.get('ai.apiKey'), 'sk-old', '顶层字段保持镜像');
+});
+
+it('切换服务商后顶层字段跟随（syncProvider）', function () {
+  const dir = tmpDir('migrate2');
+  const s = new Settings(path.join(dir, 'data'));
+  s.patch({
+    ai: {
+      provider: 'b',
+      providers: [
+        { id: 'a', name: 'A', protocol: 'openai', baseUrl: 'https://a/v1', apiKey: 'ka', model: 'ma' },
+        { id: 'b', name: 'B', protocol: 'anthropic', baseUrl: 'https://b/v1', apiKey: 'kb', model: 'mb' },
+      ],
+    },
+  });
+  const ai = s.syncProvider();
+  assert.equal(ai.baseUrl, 'https://b/v1', '顶层 baseUrl 跟随当前服务商');
+  assert.equal(ai.apiKey, 'kb');
+  assert.equal(ai.model, 'mb');
+  assert.equal(ai.protocol, 'anthropic');
+});
+
+
+async function main() {
+  const t0 = Date.now();
+  console.log('墨引 NovelStudio · 单元测试');
+  console.log('模块根目录：' + APP_DIR);
+  console.log('临时数据：  ' + TMP_ROOT);
+  console.log('Node：      ' + process.version);
+
+  let lastSuite = null;
+  let passed = 0;
+  const failures = [];
+
+  for (let i = 0; i < CASES.length; i++) {
+    const c = CASES[i];
+    if (c.suite !== lastSuite) {
+      console.log('');
+      console.log('▌ ' + c.suite);
+      lastSuite = c.suite;
+    }
+    const ct = Date.now();
+    try {
+      await c.fn();
+      const ms = Date.now() - ct;
+      passed++;
+      console.log('  ✓ ' + c.name + (ms >= 100 ? '  (' + ms + 'ms)' : ''));
+    } catch (err) {
+      failures.push({ c: c, err: err });
+      console.log('  ✗ ' + c.name);
+      const isAssert = err instanceof AssertionError;
+      const head = isAssert ? (err.name + ': ' + err.message) : ((err && err.name ? err.name : 'Error') + ': ' + (err && err.message));
+      const detail = isAssert ? err.detail : (err && err.stack ? String(err.stack).split('\n').slice(1, 5).join('\n') : '');
+      String(detail || '').split('\n').forEach(function (line) { console.log('      ' + line); });
+      console.log('      ' + head);
+    }
+  }
+
+  const cost = ((Date.now() - t0) / 1000).toFixed(2);
+  console.log('');
+  console.log('-'.repeat(64));
+  if (failures.length) {
+    console.log('失败用例：');
+    failures.forEach(function (f) { console.log('  ✗ [' + f.c.suite + '] ' + f.c.name); });
+    console.log('');
+  }
+  console.log('用例 ' + CASES.length + ' · 通过 ' + passed + ' · 失败 ' + failures.length + ' · 耗时 ' + cost + 's');
+  console.log(failures.length ? '结果：不通过' : '结果：全部通过');
+
+  try { fs.rmSync(TMP_ROOT, { recursive: true, force: true }); } catch (e) {}
+  process.exitCode = failures.length ? 1 : 0;
+}
+
+main().catch(function (e) {
+  console.error('测试运行器异常：', (e && e.stack) || e);
+  process.exitCode = 1;
+});

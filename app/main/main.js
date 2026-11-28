@@ -1,0 +1,447 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const { Logger } = require('../util/logger.js');
+const { Settings } = require('../store/settings.js');
+const { ProjectStore } = require('../store/projects.js');
+const { TrainingDB } = require('../store/training.js');
+const { AI } = require('../ai/llm.js');
+const { Writer } = require('../ai/writer.js');
+const { BrowserManager } = require('../browser/manager.js');
+const { Cdp } = require('../browser/cdp.js');
+const { SiteDriver } = require('../sites/driver.js');
+const { pickElement, flashElement } = require('../browser/picker.js');
+const { locate } = require('../browser/pagectl.js');
+
+let textfile = null;
+try { textfile = require('../util/textfile.js'); } catch (e) { /* 可选模块 */ }
+
+function readAnyText(fp) {
+  const stat = fs.statSync(fp);
+  if (textfile && typeof textfile.readTextFile === 'function') {
+    try {
+      const info = textfile.readTextFile(fp);
+      return { text: info.text, bytes: info.bytes || stat.size, encoding: info.encoding || 'utf-8', invalid: !!info.invalid };
+    } catch (e) { /* 回退 */ }
+  }
+  return { text: fs.readFileSync(fp, 'utf8'), bytes: stat.size, encoding: 'utf-8', invalid: false };
+}
+const { MockHost } = require('../mock/mockhost.js');
+const { Publisher } = require('../publish/publisher.js');
+const { JobRunner } = require('../jobs/runner.js');
+
+const APP_ROOT = path.join(__dirname, '..', '..');
+const RENDERER = path.join(__dirname, '..', 'renderer');
+const isMac = process.platform === 'darwin';
+
+let mainWindow = null;
+let dbWindow = null;
+let browser = null;
+let mockHost = null;
+let ctx = null;
+
+function dataDir() {
+  const custom = process.env.NS_DATA_DIR;
+  if (custom) { fs.mkdirSync(custom, { recursive: true }); return custom; }
+  const dir = path.join(app.getPath('userData'), 'novelstudio');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function send(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+}
+
+/** 广播到所有窗口（训练库是独立 BrowserWindow，只推主窗口会收不到） */
+function broadcast(channel, payload) {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
+  }
+}
+
+function bootstrap() {
+  const dir = dataDir();
+  const logger = new Logger(path.join(dir, 'logs'));
+  const settings = new Settings(dir);
+  const projects = new ProjectStore(dir);
+  const training = new TrainingDB(dir, logger, settings);
+  const ai = new AI(settings, logger);
+  const writer = new Writer({ ai, projects, training, settings, logger });
+  const publisher = new Publisher({ settings, projects, logger, shotDir: path.join(dir, 'shots') });
+  const deps = {
+    logger, settings, projects, training, ai, writer, publisher, dir,
+    getDriver: getDriver,
+  };
+  const runner = new JobRunner(deps);
+  runner.on('update', (j) => send('job:update', j));
+  runner.on('job:event', (e) => send('job:event', e));
+  deps.runner = runner;
+  mockHost = new MockHost(logger);
+  ctx = deps;
+  logger.onLine((line) => send('log:line', line));
+  training.on('change', () => broadcast('db:changed', {}));
+  projects.on('change', (e) => send('project:changed', e));
+  return deps;
+}
+
+async function ensureMock() {
+  if (!mockHost) return null;
+  if (mockHost.server) return mockHost.url();
+  const port = Number(ctx.settings.get('sites.mock.port', 7788));
+  const url = await mockHost.start(port, ctx.dir);
+  ctx.settings.patch({ sites: { mock: { baseUrl: url } } });
+  ctx.logger.info('mock', '沙盒作者后台已启动：' + url);
+  return url;
+}
+
+async function ensureSiteTab(key, pathname) {
+  const existing = Array.from(browser.tabs.values()).find(t => t.site === key);
+  if (existing) { browser.activate(existing.id); return existing; }
+  const cfg = ctx.settings.get('sites.' + key, {}) || {};
+  let url;
+  if (key === 'mock') url = (await ensureMock()) + (pathname || '/login');
+  else url = String(cfg.baseUrl || '').replace(/\/+$/, '') + (pathname || cfg.loginPath || '/');
+  const tab = browser.create({ url: url, site: key, partition: 'persist:' + key, title: cfg.name || key });
+  await new Promise(r => setTimeout(r, 700));
+  return tab;
+}
+
+async function getDriver(projectId, platform, onEvent) {
+  const key = platform || 'mock';
+  let cfg = ctx.settings.get('sites.' + key, null);
+  if (!cfg) throw new Error('未配置平台：' + key);
+  let baseUrl = cfg.baseUrl;
+  if (key === 'mock') { baseUrl = await ensureMock(); }
+
+  const existing = Array.from(browser.tabs.values()).find(t => t.site === key);
+  let tab = existing;
+  if (!tab) {
+    tab = browser.create({
+      url: baseUrl + (cfg.loginPath || '/'),
+      site: key,
+      partition: 'persist:' + key,
+      title: cfg.name,
+    });
+    await new Promise(r => setTimeout(r, 800));
+  } else {
+    browser.activate(tab.id);
+  }
+  const cdp = new Cdp(tab.view.webContents, ctx.logger);
+  const driver = new SiteDriver({ cdp, site: key, cfg: Object.assign({}, cfg, { baseUrl: baseUrl }), settings: ctx.settings, logger: ctx.logger, emit: (e) => onEvent && onEvent(e) });
+  await driver.openWorkbench({ loginTimeoutMs: 600000, isAborted: () => false });
+  return driver;
+}
+
+function createMainWindow() {
+  const bounds = ctx.settings.get('ui.windowBounds') || { width: 1440, height: 900 };
+  mainWindow = new BrowserWindow({
+    width: Math.max(980, bounds.width || 1440),
+    height: Math.max(640, bounds.height || 900),
+    x: bounds.x, y: bounds.y,
+    minWidth: 900, minHeight: 600,
+    backgroundColor: '#0b0d13',
+    show: false,
+    title: '墨引 · AI 小说工坊',
+    icon: path.join(RENDERER, 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  mainWindow.loadFile(path.join(RENDERER, 'index.html'));
+  mainWindow.once('ready-to-show', () => { mainWindow.show(); });
+
+  browser = new BrowserManager({ window: mainWindow, settings: ctx.settings, logger: ctx.logger });
+  browser.on('state', (s) => send('browser:state', s));
+
+  const persist = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const b = mainWindow.getBounds();
+    ctx.settings.patch({ ui: { windowBounds: b } });
+  };
+  mainWindow.on('resize', () => { persist(); });
+  mainWindow.on('move', () => { persist(); });
+  mainWindow.on('closed', () => { mainWindow = null; });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
+function createDbWindow() {
+  if (dbWindow && !dbWindow.isDestroyed()) { dbWindow.focus(); return; }
+  dbWindow = new BrowserWindow({
+    width: 1180, height: 780, minWidth: 900, minHeight: 560,
+    backgroundColor: '#0b0d13',
+    title: '训练数据库 · 墨引',
+    parent: mainWindow,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  dbWindow.loadFile(path.join(RENDERER, 'db.html'));
+  dbWindow.once('ready-to-show', () => dbWindow.show());
+  dbWindow.on('closed', () => { dbWindow = null; });
+}
+
+function registerIpc() {
+  const handle = (ch, fn) => ipcMain.handle(ch, async (ev, payload) => {
+    try { return { ok: true, data: await fn(payload) }; }
+    catch (e) { ctx && ctx.logger.error('ipc', ch + ': ' + e.message); return { ok: false, error: e.message }; }
+  });
+
+  handle('app:init', async () => ({
+    version: app.getVersion(),
+    dataDir: ctx.dir,
+    settings: ctx.settings.get(),
+    projects: ctx.projects.list(),
+    aiMode: ctx.ai.mode,
+    apiReady: ctx.ai.apiReady,
+    mockUrl: mockHost && mockHost.server ? mockHost.url() : '',
+  }));
+
+  handle('settings:get', () => ctx.settings.get());
+  handle('ai:presets', () => require('../ai/providers.js').PRESETS);
+  handle('ai:test', async (p) => ctx.ai.test(p && p.provider));
+  handle('settings:set', (patch) => { ctx.settings.patch(patch); send('settings:changed', ctx.settings.get()); return ctx.settings.get(); });
+  handle('settings:reset', () => ctx.settings.reset());
+
+  handle('project:list', () => ctx.projects.list());
+  handle('project:create', (p) => ctx.projects.create(p && p.name));
+  handle('project:get', (id) => ctx.projects.get(id));
+  handle('project:update', (p) => ctx.projects.update(p.id, p.patch));
+  handle('project:remove', (id) => { ctx.projects.remove(id); return true; });
+  handle('project:export', (p) => {
+    const proj = ctx.projects.get(p && p.id);
+    if (!proj) throw new Error('作品不存在');
+    const safe = (s) => String(s || '').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 60) || '未命名';
+    const bookName = safe(proj.meta.title || proj.name);
+    const dir = path.join(ctx.dir, 'exports', bookName);
+    fs.mkdirSync(dir, { recursive: true });
+    const chapters = proj.chapters.slice().sort((a, b) => a.index - b.index);
+    for (const c of chapters) {
+      const fname = String(c.index).padStart(3, '0') + '_' + safe(c.title || ('第' + c.index + '章')) + '.txt';
+      fs.writeFileSync(path.join(dir, fname), String(c.content || ''), 'utf8');
+    }
+    const merged = chapters.map((c) => '第' + c.index + '章 ' + (c.title || '') + '\n\n' + String(c.content || '')).join('\n\n\n');
+    fs.writeFileSync(path.join(dir, bookName + '_全文.txt'), merged, 'utf8');
+    ctx.logger.ok('export', '导出 ' + chapters.length + ' 章到 ' + dir);
+    return { dir: dir, count: chapters.length };
+  });
+  handle('app:openPath', (p) => { if (p) shell.openPath(p); return true; });
+
+  handle('job:create', (spec) => { const j = ctx.runner.create(spec); ctx.settings.patch({ ui: { lastProjectId: spec.projectId } }); return ctx.runner.serialize(j); });
+  handle('job:list', () => ctx.runner.list());
+  handle('job:cancel', (id) => ctx.runner.cancel(id));
+
+  handle('browser:open', async (p) => {
+    const site = p.site || 'browse';
+    let url = p.url || 'about:blank';
+    if (site === 'mock') url = (await ensureMock()) + (p.path || '/');
+    if (site === 'fanqie') url = ctx.settings.get('sites.fanqie.baseUrl') + ctx.settings.get('sites.fanqie.loginPath');
+    if (site === 'qimao') url = ctx.settings.get('sites.qimao.baseUrl') + ctx.settings.get('sites.qimao.loginPath');
+    const tab = browser.create({ url, site, partition: 'persist:' + site, title: site });
+    return { id: tab.id };
+  });
+  handle('browser:activate', (id) => { browser.activate(id); return true; });
+  handle('browser:close', (id) => { browser.close(id); return true; });
+  handle('browser:navigate', (url) => { browser.navigate(url); return true; });
+  handle('browser:reload', () => { browser.reload(); return true; });
+  handle('browser:back', () => { browser.goBack(); return true; });
+  handle('browser:forward', () => { browser.goForward(); return true; });
+  handle('browser:visible', (v) => { browser.setVisible(v); return true; });
+  handle('browser:bounds', (rect) => { browser.setBounds(rect); return true; });
+  handle('browser:state', () => browser.state());
+  handle('browser:devtools', () => { browser.devtools(); return true; });
+
+  // —— 站点配置 / 选择器录制 ——
+  handle('site:state', () => ctx.settings.get('sites'));
+  handle('site:save', (p) => {
+    const patch = { sites: {} };
+    patch.sites[p.site] = p.cfg || {};
+    ctx.settings.patch(patch);
+    broadcast('settings:changed', ctx.settings.get());
+    return ctx.settings.get('sites.' + p.site);
+  });
+  handle('site:open', async (p) => {
+    const tab = await ensureSiteTab(p.site, p.path);
+    return { id: tab.id, url: tab.view.webContents.getURL() };
+  });
+  handle('site:pick', async (p) => {
+    const tab = await ensureSiteTab(p.site);
+    browser.activate(tab.id);
+    browser.setVisible(true);
+    await new Promise(r => setTimeout(r, 250));
+    const res = await pickElement(tab.view.webContents);
+    if (res && res.ok) {
+      ctx.logger.info('picker', '录制选择器 ' + p.kind + ' => ' + res.selector);
+    }
+    return res;
+  });
+  handle('site:cancelPick', async () => {
+    const tab = browser.active();
+    if (!tab) return false;
+    try { return await tab.view.webContents.executeJavaScript('(function(){ if (window.__nsPicker) { window.__nsPicker.cancel(); return true; } return false; })()', true); }
+    catch (e) { return false; }
+  });
+  handle('site:test', async (p) => {
+    const tab = await ensureSiteTab(p.site);
+    if (!p.selector) return { ok: false, reason: '选择器为空' };
+    const cdp = new Cdp(tab.view.webContents, ctx.logger);
+    const info = await locate(cdp, p.kind, p.selector);
+    if (info && info.ok) {
+      await flashElement(tab.view.webContents, p.selector, 1600);
+      return { ok: true, why: info.why, tag: info.tag, text: info.text };
+    }
+    return { ok: false, reason: '未匹配到元素' };
+  });
+
+  handle('db:list', () => ctx.training.list());
+  handle('db:stats', () => ctx.training.ensureIndexManifest());
+  handle('db:import', async () => {
+    const res = await dialog.showOpenDialog(dbWindow || mainWindow, {
+      title: '导入训练素材',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '文本素材', extensions: ['txt', 'md', 'markdown', 'json', 'csv'] }],
+    });
+    if (res.canceled) return [];
+    return res.filePaths.map(fp => {
+      const info = readAnyText(fp);
+      return ctx.training.importText({ name: path.basename(fp), content: info.text, source: fp, bytes: info.bytes, encoding: info.encoding });
+    });
+  });
+  handle('db:importPaths', (paths) => {
+    const out = [];
+    for (const fp of paths || []) {
+      try {
+        const info = readAnyText(fp);
+        out.push(ctx.training.importText({ name: path.basename(fp), content: info.text, source: fp, bytes: info.bytes, encoding: info.encoding }));
+      } catch (e) { ctx.logger.warn('db', '导入失败 ' + fp + '：' + e.message); }
+    }
+    return out;
+  });
+  handle('db:importSamples', () => {
+    const dir = path.join(APP_ROOT, 'samples');
+    if (!fs.existsSync(dir)) return [];
+    const out = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (!/\.(txt|md)$/i.test(name)) continue;
+      try {
+        const fp = path.join(dir, name);
+        const info = readAnyText(fp);
+        out.push(ctx.training.importText({ name: name, content: info.text, source: fp, bytes: info.bytes, encoding: info.encoding }));
+      } catch (e) { ctx.logger.warn('db', '示例素材导入失败 ' + name + '：' + e.message); }
+    }
+    return out;
+  });
+
+  handle('db:analyze', async (id) => {
+    const doc = await ctx.training.analyzeWithAI(id, ctx.ai);
+    return doc;
+  });
+  handle('db:analyzeAll', async () => {
+    const list = ctx.training.list().filter(d => d.engine !== 'api');
+    const done = [];
+    for (const d of list) {
+      try { done.push(await ctx.training.analyzeWithAI(d.id, ctx.ai)); } catch (e) { ctx.logger.warn('db', '分析失败：' + e.message); }
+    }
+    return done;
+  });
+  handle('db:remove', (id) => { ctx.training.remove(id); return true; });
+  handle('db:search', (q) => ctx.training.search(q.query, { k: q.k || 10, category: q.category }));
+  handle('db:reindex', () => { ctx.training.buildIndex(); return ctx.training.ensureIndexManifest(); });
+  handle('db:chunks', (id) => ctx.training.chunks(id));
+
+  handle('db:openWindow', () => { createDbWindow(); return true; });
+  handle('app:openExternal', (url) => { shell.openExternal(url); return true; });
+  handle('app:mockToggle', async (on) => {
+    if (on) { const u = await ensureMock(); return { running: true, url: u }; }
+    if (mockHost) { mockHost.stop(); }
+    return { running: false, url: '' };
+  });
+  handle('app:mockReset', async () => { if (mockHost) { mockHost.reset(); return true; } return false; });
+  handle('app:readImage', (fp) => {
+    try {
+      if (!fp || !fs.existsSync(fp)) return '';
+      const buf = fs.readFileSync(fp);
+      return 'data:image/png;base64,' + buf.toString('base64');
+    } catch (e) { return ''; }
+  });
+  handle('app:mockState', async () => (mockHost ? mockHost.state : null));
+  handle('app:logs', () => ctx.logger.tail(200));
+  handle('app:dataDir', () => ctx.dir);
+  handle('app:openDataDir', () => { shell.openPath(ctx.dir); return tinytrue; });
+}
+
+function tinytrue(){ return true; }
+
+// 兼容性：默认关闭硬件加速。内置浏览器是 WebContentsView，纯软件合成足够流畅，
+// 但能避免部分显卡驱动 / 远程桌面 / 网络盘启动场景下 GPU 进程拉起失败导致的闪退。
+// 需要硬件加速时设置环境变量 NS_ENABLE_GPU=1。
+// 隔离运行（测试/多实例）时把 Chromium 的缓存与登录态也放到 NS_DATA_DIR 下，
+// 避免多个实例共用默认 userData 导致 "Unable to move the cache" 之类的冲突。
+if (process.env.NS_DATA_DIR) {
+  try { app.setPath('userData', path.join(process.env.NS_DATA_DIR, '_chromium')); } catch (e) {}
+}
+
+if (process.env.NS_ENABLE_GPU !== '1') {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu-sandbox');
+}
+
+app.whenReady().then(async () => {
+  nativeTheme.themeSource = 'dark';
+  bootstrap();
+  registerIpc();
+  createMainWindow();
+  ensureMock().catch(() => {});
+  if (process.argv.some((a) => a === '--e2e' || a === '--e2e-picker')) {
+    const os = require('os');
+    const outFile = path.join(os.tmpdir(), 'ns-e2e-result.json');
+    const crashLog = path.join(os.tmpdir(), 'ns-e2e-crash.log');
+    try { fs.writeFileSync(crashLog, ''); } catch (e) {}
+    const dump = (obj) => { try { fs.writeFileSync(outFile, JSON.stringify(obj, null, 2)); } catch (e) {} };
+    process.on('uncaughtException', (err) => {
+      try { fs.appendFileSync(crashLog, 'UNCAUGHT ' + ((err && err.stack) || err) + '\n'); } catch (e) {}
+      console.log('E2E_UNCAUGHT ' + ((err && err.stack) || err));
+      dump({ ok: false, fatal: String((err && err.stack) || err) });
+      setTimeout(() => app.exit(3), 200);
+    });
+    process.on('unhandledRejection', (err) => {
+      try { fs.appendFileSync(crashLog, 'REJECT ' + ((err && err.stack) || err) + '\n'); } catch (e) {}
+      console.log('E2E_REJECT ' + ((err && err.stack) || err));
+    });
+    const pickerMode = process.argv.includes('--e2e-picker');
+    try {
+      const mod = require(pickerMode ? '../../tests/picker.cjs' : '../../tests/harness.cjs');
+      const runE2E = pickerMode ? mod.runPicker : mod.runE2E;
+      mainWindow.webContents.once('did-finish-load', () => {
+        runE2E({ app: app, mainWindow: mainWindow, ctx: ctx, getMock: () => mockHost, browser: browser, ensureMock: ensureMock })
+          .then((r) => {
+            dump(r);
+            console.log('E2E_RESULT ' + JSON.stringify(r));
+            setTimeout(() => app.exit(r.ok ? 0 : 1), 400);
+          })
+          .catch((e) => {
+            dump({ ok: false, fatal: String((e && e.stack) || e) });
+            console.log('E2E_FATAL ' + ((e && e.stack) || e));
+            setTimeout(() => app.exit(2), 400);
+          });
+      });
+    } catch (e) {
+      console.log('E2E_LOAD_FAIL ' + e.message);
+    }
+  }
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
+});
+
+app.on('window-all-closed', () => { if (!isMac) app.quit(); });
+app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (mockHost) mockHost.stop(); } catch (e) {} });

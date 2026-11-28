@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>墨引 · AI 小说工坊</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="titlebar" id="titlebar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24"><use href="#i-feather"/></svg></div>
+      <div class="brand-text">
+        <div class="brand-name">墨引</div>
+        <div class="brand-sub">AI 小说工坊</div>
+      </div>
+    </div>
+    <div class="titlebar-mid">
+      <div class="project-picker">
+        <button class="picker-btn" id="projectPicker">
+          <svg viewBox="0 0 24 24"><use href="#i-book"/></svg>
+          <span id="projectName">未选择作品</span>
+          <svg class="caret" viewBox="0 0 24 24"><use href="#i-chevron-right"/></svg>
+        </button>
+        <div class="picker-pop" id="projectPop"></div>
+      </div>
+      <span class="badge" id="engineBadge"><svg viewBox="0 0 24 24"><use href="#i-cpu"/></svg><span>引擎</span></span>
+    </div>
+    <div class="titlebar-right">
+      <button class="ghost-btn" id="btnOpenDb" title="打开训练数据库窗口">
+        <svg viewBox="0 0 24 24"><use href="#i-database"/></svg><span>训练库</span>
+      </button>
+      <button class="ghost-btn" id="btnBrowserToggle" title="显示 / 隐藏内置浏览器">
+        <svg viewBox="0 0 24 24"><use href="#i-monitor"/></svg><span>浏览器</span>
+      </button>
+      <div class="status-dot" id="statusDot" title="引擎状态"></div>
+    </div>
+  </header>
+
+  <div class="body">
+    <nav class="rail" id="rail">
+      <button class="rail-btn active" data-view="studio" title="创作台"><svg viewBox="0 0 24 24"><use href="#i-feather"/></svg><span>创作</span></button>
+      <button class="rail-btn" data-view="meta" title="作品设定"><svg viewBox="0 0 24 24"><use href="#i-layers"/></svg><span>设定</span></button>
+      <button class="rail-btn" data-view="chapters" title="章节管理"><svg viewBox="0 0 24 24"><use href="#i-list"/></svg><span>章节</span></button>
+      <button class="rail-btn" data-view="browser" title="内置浏览器"><svg viewBox="0 0 24 24"><use href="#i-globe"/></svg><span>浏览器</span></button>
+      <button class="rail-btn" data-view="materials" title="训练素材"><svg viewBox="0 0 24 24"><use href="#i-database"/></svg><span>素材</span></button>
+      <div class="rail-spacer"></div>
+      <button class="rail-btn" data-view="settings" title="设置"><svg viewBox="0 0 24 24"><use href="#i-settings"/></svg><span>设置</span></button>
+    </nav>
+
+    <main class="workspace" id="workspace">
+      <section class="view" id="view-studio">
+        <div class="view-head">
+          <h1>创作台</h1>
+          <div class="head-actions">
+            <button class="btn ghost" id="btnPlan"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg>生成设定与大纲</button>
+            <button class="btn primary" id="btnAutopilot"><svg viewBox="0 0 24 24"><use href="#i-play"/></svg>自动创作 + 上架</button>
+          </div>
+        </div>
+        <div class="view-scroll">
+          <div class="card">
+            <div class="card-head"><h2>方向与思路</h2><span class="hint">写下你想写的方向，AI 会据此推演题材、书名、主角与节奏</span></div>
+            <textarea id="direction" class="input area" rows="4" placeholder="例如：都市灵异 + 外科医生主角，开局被死者家属塞了一张写着自己名字的病危通知书，要求节奏快、每章一个反转、男主冷静克制。"></textarea>
+            <div class="chips" id="directionChips">
+              <button class="chip" data-dir="都市异能，主角是被裁员的算法工程师，意外获得能看见他人“命运漏洞”的能力，风格冷峻、节奏快，每章一个反转。">都市异能 · 命运漏洞</button>
+              <button class="chip" data-dir="玄幻仙侠，主角是宗门里最没天赋的杂役，靠一本会自己写字的旧书逆袭，爽点密集、打脸频繁。">玄幻仙侠 · 杂役逆袭</button>
+              <button class="chip" data-dir="悬疑灵异，雨夜小城连环失踪案，主角是刚调来的刑警，文风阴冷克制，章末必留钩子。">悬疑灵异 · 连环失踪</button>
+            </div>
+          </div>
+
+          <div class="card controls">
+            <div class="card-head"><h2>创作参数</h2></div>
+            <div class="grid-3">
+              <div class="field">
+                <label>本次生成章节数</label>
+                <div class="stepper">
+                  <button class="step" data-step="-1"><svg viewBox="0 0 24 24"><use href="#i-minus"/></svg></button>
+                  <input id="chaptersPerRun" type="number" min="1" max="200" value="3">
+                  <button class="step" data-step="1"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
+                </div>
+              </div>
+              <div class="field">
+                <label>单章目标字数</label>
+                <select id="targetWords" class="input">
+                  <option value="1500">1500 字 · 短平快</option>
+                  <option value="2200">2200 字</option>
+                  <option value="2600" selected>2600 字 · 主流</option>
+                  <option value="3200">3200 字 · 长章</option>
+                  <option value="4000">4000 字 · 大章</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>发布节奏</label>
+                <select id="batchMode" class="input">
+                  <option value="each">边写边发（每章写完立即上架）</option>
+                  <option value="batch">先写完再发（更省浏览器操作）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>发布平台</label>
+                <select id="platform" class="input">
+                  <option value="mock">沙盒演练站（安全）</option>
+                  <option value="fanqie">番茄小说</option>
+                  <option value="qimao">七猫中文网</option>
+                </select>
+              </div>
+            </div>
+            <div class="switches">
+              <label class="switch"><input type="checkbox" id="autoPublish" checked><span class="track"></span><span class="label">写完自动上架（真人打字）</span></label>
+              <label class="switch"><input type="checkbox" id="useRefs" checked><span class="track"></span><span class="label">引用训练库风格样本</span></label>
+              <button class="btn ghost small" id="btnWriteOnly"><svg viewBox="0 0 24 24"><use href="#i-type"/></svg>只写不发布</button>
+              <button class="btn ghost small" id="btnStop" disabled><svg viewBox="0 0 24 24"><use href="#i-pause"/></svg>停止</button>
+            </div>
+          </div>
+
+          <div class="card live">
+            <div class="card-head"><h2>实时进度</h2><span class="hint" id="jobHint">等待任务</span></div>
+            <div class="progress"><div class="progress-bar" id="jobBar"></div></div>
+            <div class="job-meta">
+              <span id="jobStage">空闲</span>
+              <span id="jobEta" class="muted"></span>
+            </div>
+            <pre class="live-preview" id="livePreview">AI 输出会实时显示在这里…</pre>
+            <div class="shot-strip" id="shotStrip"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-meta" hidden>
+        <div class="view-head">
+          <h1>作品设定</h1>
+          <div class="head-actions">
+            <button class="btn ghost" id="btnRegenMeta"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg>AI 重新生成</button>
+            <button class="btn primary" id="btnSaveMeta"><svg viewBox="0 0 24 24"><use href="#i-check"/></svg>保存</button>
+          </div>
+        </div>
+        <div class="view-scroll">
+          <div class="card">
+            <div class="grid-2">
+              <div class="field"><label>书名</label><input class="input" id="metaTitle" placeholder="书名"></div>
+              <div class="field"><label>题材</label><input class="input" id="metaGenre" placeholder="都市异能"></div>
+            </div>
+            <div class="field"><label>标签（逗号分隔）</label><input class="input" id="metaTags" placeholder="爽文, 打脸, 单女主"></div>
+            <div class="field"><label>简介</label><textarea class="input area" id="metaSynopsis" rows="4" placeholder="150-220 字，前三句抓人"></textarea></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>主角</h2></div>
+            <div class="grid-2">
+              <div class="field"><label>姓名</label><input class="input" id="pName"></div>
+              <div class="field"><label>身份</label><input class="input" id="pIdentity"></div>
+              <div class="field"><label>性格</label><input class="input" id="pPersonality"></div>
+              <div class="field"><label>目标</label><input class="input" id="pGoal"></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label>金手指</label><input class="input" id="metaGolden"></div>
+              <div class="field"><label>基调</label><input class="input" id="metaTone"></div>
+            </div>
+            <div class="field"><label>世界观</label><textarea class="input area" id="metaWorld" rows="2"></textarea></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>大纲</h2><span class="hint" id="outlineCount"></span></div>
+            <div class="outline-list" id="outlineList"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-chapters" hidden>
+        <div class="view-head">
+          <h1>章节管理</h1>
+          <div class="head-actions">
+            <button class="btn ghost" id="btnExportProject"><svg viewBox="0 0 24 24"><use href="#i-download"/></svg>导出全书</button>
+            <button class="btn ghost" id="btnSaveChapter"><svg viewBox="0 0 24 24"><use href="#i-check"/></svg>保存</button>
+            <button class="btn primary" id="btnPublishChapter"><svg viewBox="0 0 24 24"><use href="#i-upload"/></svg>发布此章</button>
+          </div>
+        </div>
+        <div class="chapters-wrap">
+          <div class="chapter-side">
+            <div class="chapter-search">
+              <svg viewBox="0 0 24 24"><use href="#i-search"/></svg>
+              <input id="chapterSearch" placeholder="搜索章节标题或正文">
+            </div>
+            <div class="chapter-list" id="chapterList"></div>
+          </div>
+          <div class="chapter-editor">
+            <input class="input chapter-title" id="chapterTitle" placeholder="章节标题">
+            <textarea class="input area chapter-body" id="chapterBody" placeholder="章节正文"></textarea>
+            <div class="chapter-foot"><span id="chapterWords" class="muted">0 字</span><span id="chapterStatus" class="chip-status">草稿</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-browser" hidden>
+        <div class="view-head">
+          <h1>内置浏览器</h1>
+          <div class="head-actions">
+            <button class="btn ghost" id="btnOpenFanqie">番茄作家助手</button>
+            <button class="btn ghost" id="btnOpenQimao">七猫作家助手</button>
+            <button class="btn ghost" id="btnOpenMock">沙盒站点</button>
+          </div>
+        </div>
+        <div class="view-scroll">
+          <div class="card">
+            <div class="card-head"><h2>浏览器面板</h2><span class="hint">右侧面板即真实浏览器，支持登录、拖拽、调试</span></div>
+            <p class="muted">使用右上角「浏览器」按钮显示或隐藏右侧内置浏览器。登录状态会被持久保存，下次启动无需重复登录。</p>
+            <div class="row-actions">
+              <button class="btn ghost" id="btnBrowserDevtools">打开 DevTools</button>
+              <button class="btn ghost" id="btnMockReset">重置沙盒数据</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-materials" hidden>
+        <div class="view-head">
+          <h1>训练素材</h1>
+          <div class="head-actions">
+            <button class="btn ghost" id="btnReindex"><svg viewBox="0 0 24 24"><use href="#i-refresh"/></svg>重建索引</button>
+            <button class="btn primary" id="btnOpenDb2"><svg viewBox="0 0 24 24"><use href="#i-database"/></svg>打开训练数据库</button>
+          </div>
+        </div>
+        <div class="view-scroll">
+          <div class="stat-row" id="dbStats"></div>
+          <div class="card">
+            <div class="card-head"><h2>最近导入</h2></div>
+            <div class="doc-mini" id="recentDocs"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-settings" hidden>
+        <div class="view-head">
+          <h1>设置</h1>
+          <div class="head-actions"><button class="btn primary" id="btnSaveSettings"><svg viewBox="0 0 24 24"><use href="#i-check"/></svg>保存设置</button></div>
+        </div>
+        <div class="view-scroll">
+          <div class="card">
+            <div class="card-head"><h2>AI 服务商</h2><span class="hint">支持任意 OpenAI 兼容接口与 Anthropic；没有 Key 时自动走内置离线引擎</span></div>
+            <div class="provider-bar">
+              <select class="input" id="aiProviderSelect"></select>
+              <button class="btn ghost small" id="btnAiAdd"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg>新增</button>
+              <button class="btn ghost small" id="btnAiRemove">删除</button>
+              <button class="btn small" id="btnAiTest"><svg viewBox="0 0 24 24"><use href="#i-send"/></svg>测试连接</button>
+              <span class="hint" id="aiTestResult"></span>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label>服务商名称</label><input class="input" id="aiName" placeholder="DeepSeek"></div>
+              <div class="field"><label>协议</label>
+                <select class="input" id="aiProtocol">
+                  <option value="openai">OpenAI 兼容 /chat/completions</option>
+                  <option value="anthropic">Anthropic /messages</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label>接口地址 Base URL</label><input class="input" id="aiBase" placeholder="https://api.deepseek.com/v1"></div>
+              <div class="field"><label>模型</label><input class="input" id="aiModel" list="aiModelList" placeholder="deepseek-chat"><datalist id="aiModelList"></datalist></div>
+            </div>
+            <div class="field"><label>API Key</label><input class="input" id="aiKey" type="password" placeholder="sk-..."></div>
+            <div class="model-chips" id="aiModelChips"></div>
+            <div class="grid-3">
+              <div class="field"><label>引擎模式</label><select class="input" id="aiEngine"><option value="auto">自动</option><option value="api">强制 API</option><option value="offline">强制离线</option></select></div>
+              <div class="field"><label>温度</label><input class="input" id="aiTemp" type="number" step="0.05" min="0" max="2"></div>
+              <div class="field"><label>最大输出 tokens</label><input class="input" id="aiTokens" type="number" step="100"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>真人打字节奏</h2></div>
+            <div class="grid-3">
+              <div class="field"><label>基础击键间隔 (ms)</label><input class="input" id="tyBase" type="number"></div>
+              <div class="field"><label>抖动 (ms)</label><input class="input" id="tyJitter" type="number"></div>
+              <div class="field"><label>标点停顿 (ms)</label><input class="input" id="tyPunct" type="number"></div>
+              <div class="field"><label>段落停顿 (ms)</label><input class="input" id="tyPara" type="number"></div>
+              <div class="field"><label>错字率 (0-0.05)</label><input class="input" id="tyMistake" type="number" step="0.001"></div>
+              <div class="field"><label>速度倍率</label><input class="input" id="tySpeed" type="number" step="0.5" min="0.5"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>发布</h2></div>
+            <div class="grid-3">
+              <div class="field"><label>失败重试</label><input class="input" id="pubRetry" type="number" min="0" max="5"></div>
+              <div class="field"><label>章节间隔 (ms)</label><input class="input" id="pubGap" type="number"></div>
+              <div class="field"><label>完成后</label><select class="input" id="pubStop"><option value="true">遇错停止</option><option value="false">跳过继续</option></select></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>平台与选择器</h2><span class="hint">留空时用启发式定位；「录制」后在右侧浏览器点选元素即可绑定</span></div>
+            <div class="site-tabs" id="siteTabs">
+              <button class="site-tab active" data-site="fanqie">番茄小说</button>
+              <button class="site-tab" data-site="qimao">七猫中文网</button>
+              <button class="site-tab" data-site="mock">沙盒演练站</button>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label>站点名称</label><input class="input" id="siteName"></div>
+              <div class="field"><label>根地址 baseUrl</label><input class="input" id="siteBase"></div>
+              <div class="field"><label>登录页路径 loginPath</label><input class="input" id="siteLogin"></div>
+              <div class="field"><label>工作台路径 workbenchPath</label><input class="input" id="siteWorkbench"></div>
+            </div>
+            <div class="sel-table" id="selTable"></div>
+            <div class="row-actions" style="margin-top:10px">
+              <button class="btn ghost small" id="btnSiteOpen">在浏览器中打开该站点</button>
+              <button class="btn primary small" id="btnSiteSave">保存平台配置</button>
+              <span class="muted" id="siteHint"></span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>数据目录</h2></div>
+            <div class="row-actions"><code id="dataDir" class="code">—</code><button class="btn ghost small" id="btnOpenData">打开目录</button></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="browser-scrim" id="browserScrim"></div>
+      <aside class="browser-pane" id="browserPane">
+        <div class="bp-head">
+          <div class="bp-tabs" id="tabStrip"></div>
+          <div class="bp-nav">
+            <button class="icon-btn" id="btnBack" title="后退"><svg viewBox="0 0 24 24"><use href="#i-arrow-left"/></svg></button>
+            <button class="icon-btn" id="btnFwd" title="前进"><svg viewBox="0 0 24 24"><use href="#i-arrow-right"/></svg></button>
+            <button class="icon-btn" id="btnReload" title="刷新"><svg viewBox="0 0 24 24"><use href="#i-refresh"/></svg></button>
+            <input class="url" id="urlInput" placeholder="输入网址，回车访问">
+            <button class="icon-btn" id="btnGo" title="访问"><svg viewBox="0 0 24 24"><use href="#i-chevron-right"/></svg></button>
+            <button class="icon-btn" id="btnCloseBrowser" title="收起"><svg viewBox="0 0 24 24"><use href="#i-x"/></svg></button>
+          </div>
+        </div>
+        <div class="bp-host" id="browserHost"><div class="bp-empty" id="bpEmpty">
+          <svg viewBox="0 0 24 24"><use href="#i-globe"/></svg>
+          <p>内置浏览器就绪</p>
+          <span>登录番茄 / 七猫作家助手上传作品时，可在此实时查看操作过程</span>
+        </div></div>
+      </aside>
+    </main>
+  </div>
+
+  <footer class="statusbar">
+    <div class="sb-left"><span class="sb-dot"></span><span id="statusText">就绪</span></div>
+    <div class="sb-right">
+      <span id="sbProject" class="muted">—</span>
+      <span id="sbMock" class="muted">沙盒未启动</span>
+      <span id="sbVersion" class="muted">v1.0.0</span>
+    </div>
+  </footer>
+</div>
+<div class="toast-wrap" id="toastWrap"></div>
+<div class="modal-mask" id="modalMask" hidden>
+  <div class="modal" id="modal"></div>
+</div>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
