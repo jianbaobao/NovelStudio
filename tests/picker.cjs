@@ -37,6 +37,28 @@ async function runPicker(opts) {
   }
 
   trace('renderer ready');
+  // 引导层：先截图留档，再跳过（它会挡住后面的点击）
+  try {
+    // 引导层在 boot 末尾才渲染，等它出现（最多 8 秒）
+    let visible = false;
+    for (let i = 0; i < 32; i++) {
+      visible = await js("(function(){ return !!(window.__ns && document.getElementById('onboard') && !document.getElementById('onboard').hidden); })()").catch(() => false);
+      if (visible) break;
+      await sleep(250);
+    }
+    if (visible) {
+      await sleep(500);
+      fs.mkdirSync(SHOT_DIR, { recursive: true });
+      const obImg = await opts.mainWindow.webContents.capturePage();
+      const obFile = path.join(SHOT_DIR, 'ui-onboard.png');
+      fs.writeFileSync(obFile, obImg.toPNG());
+      check('shot:onboard', fs.statSync(obFile).size > 20000, { file: obFile, bytes: fs.statSync(obFile).size });
+    } else {
+      check('shot:onboard', false, '引导层未出现（可能已 onboarded）');
+    }
+  } catch (e) { check('shot:onboard', false, e.message); }
+  const dismissedOb = await js("(function(){ var m=document.getElementById('onboard'); if(m && !m.hidden){ var b=document.getElementById('obSkip'); if(b){ b.click(); return true; } } return false; })()").catch(() => false);
+  trace('onboard dismissed=' + dismissedOb);
   const mockUrl = await opts.ensureMock();
   trace('mock ready ' + mockUrl);
   // 打开/复用沙盒站点标签
@@ -52,11 +74,23 @@ async function runPicker(opts) {
   const page = tab.view.webContents;
 
   // 登录 → 建书 → 打开章节编辑页（保证页面上有正文编辑区）
-  if (/\/login/.test(page.getURL())) {
-    await page.executeJavaScript("(function(){ var f=document.querySelector('form'); if(f){ f.submit(); return true; } return false; })()", true).catch(() => {});
-    await sleep(1300);
-    trace('after login: ' + page.getURL());
+  // 标签页刚创建时 URL 可能是空的，先等它真正加载出来
+  for (let i = 0; i < 32; i++) {
+    const u = page.getURL();
+    if (u && !/^about:/.test(u)) break;
+    await sleep(250);
   }
+  const submitLogin = async () => {
+    await page.executeJavaScript("(function(){ var f=document.querySelector('form'); if(f){ f.submit(); return true; } return false; })()", true).catch(() => {});
+    await sleep(1400);
+  };
+  if (/\/login/.test(page.getURL())) await submitLogin();
+  if (!/\/author/.test(page.getURL())) {
+    await page.loadURL(mockUrl + '/login').catch(() => {});
+    await sleep(900);
+    if (/\/login/.test(page.getURL())) await submitLogin();
+  }
+  trace('after login: ' + page.getURL());
   if (!/\/chapter\/new/.test(page.getURL())) {
     const book = await page.executeJavaScript(
       "fetch('/api/book',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'选择器测试书',synopsis:'用于验证选择器录制',protagonist:'陈默',tags:'都市异能'})}).then(function(r){return r.json()}).catch(function(){return null})", true).catch(() => null);

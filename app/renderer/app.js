@@ -455,6 +455,132 @@ async function renderDbStats() {
   } catch (e) { /* ignore */ }
 }
 
+/* ---------------- 首次启动引导 ---------------- */
+const ob = { step: 1, presetId: null };
+
+function showOnboard() {
+  const mask = $('#onboard');
+  if (!mask) return;
+  mask.hidden = false;
+  ob.step = 1;
+  renderObStep();
+}
+
+function hideOnboard(markDone) {
+  const mask = $('#onboard');
+  if (mask) mask.hidden = true;
+  if (markDone) invoke('settings:set', { ui: { onboarded: true } }).catch(function () {});
+}
+
+function renderObStep() {
+  $$('.ob-step').forEach(function (s) { s.hidden = Number(s.dataset.step) !== ob.step; });
+  $$('.ob-dot').forEach(function (d) { d.classList.toggle('active', Number(d.dataset.dot) <= ob.step); });
+  if (ob.step === 1) renderObPresets();
+}
+
+function renderObPresets() {
+  const box = $('#obPresets');
+  if (!box) return;
+  const list = (state.presets || []).filter(function (p) { return p.id !== 'custom'; });
+  box.innerHTML = list.map(function (p) {
+    return '<button class="ob-preset' + (ob.presetId === p.id ? ' active' : '') + '" data-id="' + escapeHtml(p.id) + '">' +
+      '<b>' + escapeHtml(p.name) + '</b><span>' + escapeHtml(p.note || '') + '</span></button>';
+  }).join('') + '<button class="ob-preset' + (ob.presetId === 'custom' ? ' active' : '') + '" data-id="custom"><b>自定义</b><span>任何 OpenAI 兼容端点</span></button>';
+  $$('.ob-preset', box).forEach(function (b) {
+    b.onclick = function () {
+      ob.presetId = b.dataset.id;
+      const preset = (state.presets || []).find(function (p) { return p.id === ob.presetId; });
+      $('#obFields').hidden = false;
+      $('#obBase').value = (preset && preset.baseUrl) || '';
+      $('#obModel').value = (preset && preset.models && preset.models[0]) || '';
+      $('#obKey').value = '';
+      $('#obTestResult').textContent = '';
+      $('#obTestResult').className = 'hint';
+      renderObPresets();
+    };
+  });
+}
+
+async function obTestConnection() {
+  const out = $('#obTestResult');
+  out.className = 'hint';
+  out.textContent = '测试中…';
+  try {
+    const r = await invoke('ai:test', {
+      provider: {
+        id: 'ob', name: '引导测试', protocol: ((state.presets || []).find(function (p) { return p.id === ob.presetId; }) || {}).protocol || 'openai',
+        baseUrl: $('#obBase').value.trim(), model: $('#obModel').value.trim(), apiKey: $('#obKey').value.trim(),
+      },
+    });
+    out.className = 'hint ok';
+    out.textContent = '✓ ' + r.model + ' · ' + r.ms + 'ms · 回复「' + r.reply + '」';
+  } catch (e) {
+    out.className = 'hint err';
+    out.textContent = '✗ ' + e.message;
+  }
+}
+
+async function obStep1Next(useOffline) {
+  if (!useOffline && ob.presetId) {
+    const preset = (state.presets || []).find(function (p) { return p.id === ob.presetId; });
+    let id = ob.presetId;
+    if (state.providers.some(function (p) { return p.id === id; })) id = id + '_' + Date.now().toString(36);
+    const p = {
+      id: id, preset: ob.presetId, name: (preset && preset.name) || '自定义',
+      protocol: (preset && preset.protocol) || 'openai',
+      baseUrl: $('#obBase').value.trim(), model: $('#obModel').value.trim(), apiKey: $('#obKey').value.trim(),
+    };
+    state.providers.push(p);
+    state.providerId = p.id;
+    await invoke('settings:set', { engine: 'auto', ai: { provider: p.id, providers: state.providers, baseUrl: p.baseUrl, model: p.model, apiKey: p.apiKey } });
+  } else if (useOffline) {
+    await invoke('settings:set', { engine: 'offline' });
+  }
+  state.settings = await invoke('settings:get');
+  updateEngineBadge();
+  ob.step = 2;
+  renderObStep();
+}
+
+async function obStep2Next() {
+  const name = $('#obTitle').value.trim() || '我的第一本书';
+  const dir = $('#obDirection').value.trim();
+  let project = state.project;
+  if (!project) {
+    project = await invoke('project:create', { name: name });
+    state.projects = await invoke('project:list');
+    await selectProject(project.id);
+  }
+  $('#direction').value = dir;
+  await invoke('project:update', { id: project.id, patch: { direction: dir } });
+  ob.step = 3;
+  renderObStep();
+  $('#obSummary').textContent = '作品《' + name + '》已创建，正在用 AI 生成设定与大纲…';
+  try {
+    await invoke('job:create', {
+      type: 'plan', projectId: project.id, chaptersPerRun: 3,
+      targetWords: 2600, platform: ($('#platform') || {}).value || 'mock',
+      autoPublish: false, direction: dir, outlineCount: 12,
+    });
+    $('#obSummary').textContent = '作品《' + name + '》已创建，设定与大纲正在生成，稍等几秒就能在「设定」页看到。';
+  } catch (e) {
+    $('#obSummary').textContent = '作品已创建，但生成设定失败：' + e.message;
+  }
+}
+
+async function obRunSandbox() {
+  hideOnboard(true);
+  setBrowserOpen(true);
+  if (state.project) {
+    await startJob({
+      type: 'autopilot', projectId: state.project.id, chaptersPerRun: 1, batchSize: 1,
+      targetWords: 2200, platform: 'mock', autoPublish: true, fillBookMeta: true,
+      typingSpeed: (state.settings && state.settings.typing.speed) || 1,
+      direction: $('#direction').value || state.project.direction,
+    });
+  }
+}
+
 /* ---------------- AI 服务商 ---------------- */
 async function loadPresets() {
   if (state.presets) return state.presets;
@@ -801,6 +927,22 @@ function bind() {
     startJob(jobPayload('publish', { chaptersPerRun: 1, onlyIndex: state.chapterIndex, fillBookMeta: true }));
   };
 
+  // 首次启动引导
+  const skip = $('#obSkip');
+  if (skip) {
+    skip.onclick = function () { hideOnboard(true); };
+    $('#obOffline').onclick = function () { obStep1Next(true); };
+    $('#obNext1').onclick = function () { obStep1Next(false); };
+    $('#obTest').onclick = obTestConnection;
+    $('#obBack2').onclick = function () { ob.step = 1; renderObStep(); };
+    $('#obNext2').onclick = obStep2Next;
+    $('#obRunSandbox').onclick = obRunSandbox;
+    $('#obRunStudio').onclick = function () { hideOnboard(true); };
+    $$('#obChips .chip').forEach(function (c) {
+      c.onclick = function () { $('#obDirection').value = c.dataset.dir; };
+    });
+  }
+
   ['#aiName', '#aiBase', '#aiModel', '#aiKey'].forEach(function (sel) {
     const el = $(sel);
     if (el) el.addEventListener('input', patchCurrentProvider);
@@ -872,6 +1014,9 @@ async function boot() {
   switchView(state.settings.ui.lastView || 'studio');
   setBrowserOpen(!!state.settings.ui.browserOpen);
   $('#sbMock').textContent = state.init.mockUrl ? ('沙盒 ' + state.init.mockUrl) : '沙盒未启动';
+
+  const needOnboard = state.settings.ui.onboarded !== true && state.projects.length === 0;
+  if (needOnboard) showOnboard();
 
   window.api.on('job:update', onJobUpdate);
   window.api.on('job:event', onJobEvent);

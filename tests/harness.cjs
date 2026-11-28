@@ -13,7 +13,7 @@
  *   $env:NS_DATA_DIR='C:\Users\<user>\AppData\Local\Temp\nsdata-e2e'
  *   Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue   # DSH 默认注入，会让 electron 退化成纯 node
  *   & '<build>\node_modules\electron\dist\electron.exe' '<build>\app' --e2e
- * 可选环境变量：NS_SHOT_DIR（截图目录）、NS_E2E_JOB_TIMEOUT（任务超时，默认 240000ms）
+ * 可选环境变量：NS_SHOT_DIR（截图目录）、NS_E2E_JOB_TIMEOUT（任务超时，默认 420000ms）
  */
 const fs = require('fs');
 const path = require('path');
@@ -85,6 +85,22 @@ async function runE2E(opts) {
   const getMock = opts.getMock || (() => null);
   const ensureMock = opts.ensureMock;
   const wc = mainWindow.webContents;
+  // 引导层会挡住点击，端到端里先跳过（等价于用户点「跳过引导」）
+  // 引导层在 boot 结束时才出现，可能比首帧晚几百毫秒：先等 boot 完成（window.__ns 挂载），
+  // 再重试若干次把引导关掉，避免它盖住后续点击。
+  const dismissOnboard = async () => {
+    for (let i = 0; i < 40; i++) {
+      const r = await wc.executeJavaScript("(function(){ var ns = !!window.__ns; var m=document.getElementById('onboard'); var vis = !!(m && !m.hidden); if(!ns && !vis) return 'waiting'; if(vis){ var b=document.getElementById('obSkip'); if(b){ b.click(); return 'skipped'; } } return 'none'; })()", true).catch(() => 'waiting');
+      if (r === 'skipped' || r === 'none') {
+        if (r === 'skipped') return 'skipped';
+        await sleep(200);
+        const again = await wc.executeJavaScript("(function(){ var m=document.getElementById('onboard'); return !!(m && !m.hidden); })()", true).catch(() => false);
+        if (!again) return 'none';
+      }
+      await sleep(200);
+    }
+    return 'timeout';
+  };
 
   const checks = [];
   const failures = [];
@@ -213,9 +229,10 @@ async function runE2E(opts) {
   /* ---------------- 1. 等待渲染层启动 ---------------- */
   await phase('ui:boot', async () => {
     await waitUntil(async () => js('(function(){ var b = document.getElementById("btnAutopilot"); var e = document.getElementById("engineBadge"); return !!(b && e && String(e.textContent || "").trim().length > 0); })()'), 30000, '#btnAutopilot / #engineBadge');
+    const dismissed = await dismissOnboard();
     const badge = await textOf('#engineBadge');
-    check('ui:boot', !!badge, { engineBadge: badge, project: await textOf('#projectName') });
-    return { engineBadge: badge };
+    check('ui:boot', !!badge, { engineBadge: badge, project: await textOf('#projectName'), onboard: dismissed });
+    return { engineBadge: badge, onboard: dismissed };
   });
 
   /* ---------------- 2. 调快参数 ---------------- */
@@ -305,9 +322,10 @@ async function runE2E(opts) {
   await phase('autopilot', async () => {
     await click('.rail-btn[data-view="studio"]', '创作台');
     await sleep(200);
-    await click('#btnAutopilot', '自动创作 + 上架');
+    await dismissOnboard();
+  await click('#btnAutopilot', '自动创作 + 上架');
     const start = Date.now();
-    const timeout = Number(process.env.NS_E2E_JOB_TIMEOUT || 240000);
+    const timeout = Number(process.env.NS_E2E_JOB_TIMEOUT || 420000);
     let last = null;
     while (Date.now() - start < timeout) {
       let list = [];

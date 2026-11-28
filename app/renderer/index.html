@@ -345,6 +345,73 @@
 <div class="modal-mask" id="modalMask" hidden>
   <div class="modal" id="modal"></div>
 </div>
+
+<div class="onboard-mask" id="onboard" hidden>
+  <div class="onboard">
+    <div class="ob-head">
+      <div class="logo"><svg viewBox="0 0 24 24"><use href="#i-feather"/></svg></div>
+      <div>
+        <h2>欢迎使用墨引</h2>
+        <p>三步开始：选 AI 服务商 → 定作品方向 → 试跑一章</p>
+      </div>
+      <button class="ob-skip" id="obSkip">跳过引导</button>
+    </div>
+    <div class="ob-dots"><span class="ob-dot active" data-dot="1"></span><span class="ob-dot" data-dot="2"></span><span class="ob-dot" data-dot="3"></span></div>
+
+    <section class="ob-step" data-step="1">
+      <h3>第 1 步 · 选择 AI 服务商</h3>
+      <p class="hint">没有 Key 也可以继续，程序会使用内置离线写作引擎（文笔朴素，但流程完整）。</p>
+      <div class="ob-presets" id="obPresets"></div>
+      <div class="ob-fields" id="obFields" hidden>
+        <div class="grid-2">
+          <div class="field"><label>Base URL</label><input class="input" id="obBase"></div>
+          <div class="field"><label>模型</label><input class="input" id="obModel"></div>
+        </div>
+        <div class="field"><label>API Key</label><input class="input" id="obKey" type="password" placeholder="sk-..."></div>
+        <div class="row-actions">
+          <button class="btn ghost small" id="obTest">测试连接</button>
+          <span class="hint" id="obTestResult"></span>
+        </div>
+      </div>
+      <div class="ob-foot">
+        <button class="btn ghost" id="obOffline">先用离线引擎</button>
+        <button class="btn primary" id="obNext1">下一步</button>
+      </div>
+    </section>
+
+    <section class="ob-step" data-step="2" hidden>
+      <h3>第 2 步 · 你想写什么</h3>
+      <div class="field"><label>作品名称</label><input class="input" id="obTitle" value="我的第一本书"></div>
+      <div class="field"><label>方向与思路</label>
+        <textarea class="input area" id="obDirection" rows="4" placeholder="例如：都市异能，主角是被裁员的算法工程师，意外能看见他人「命运漏洞」，节奏快、每章一个反转。"></textarea>
+      </div>
+      <div class="chips" id="obChips">
+        <button class="chip" data-dir="都市异能，主角是被裁员的算法工程师，能看见他人「命运漏洞」，冷峻克制、每章一个反转。">都市异能 · 命运漏洞</button>
+        <button class="chip" data-dir="玄幻仙侠，主角是宗门里最没天赋的杂役，靠一本会自己写字的旧书逆袭，爽点密集、打脸频繁。">玄幻仙侠 · 杂役逆袭</button>
+        <button class="chip" data-dir="悬疑灵异，雨夜小城连环失踪案，主角是刚调来的刑警，文风阴冷克制，章末必留钩子。">悬疑灵异 · 连环失踪</button>
+      </div>
+      <div class="ob-foot">
+        <button class="btn ghost" id="obBack2">上一步</button>
+        <button class="btn primary" id="obNext2">创建作品并生成设定</button>
+      </div>
+    </section>
+
+    <section class="ob-step" data-step="3" hidden>
+      <h3>第 3 步 · 试跑一章</h3>
+      <p class="hint" id="obSummary">作品已创建，正在生成设定与大纲…</p>
+      <div class="ob-cards">
+        <button class="ob-card" id="obRunSandbox">
+          <b>在沙盒里试跑（推荐）</b>
+          <span>用本地沙盒作家后台走完整流程：AI 写 1 章 → 内置浏览器逐字敲进去 → 发布。不会碰任何真实平台。</span>
+        </button>
+        <button class="ob-card" id="obRunStudio">
+          <b>直接进创作台</b>
+          <span>自己挑选章节数、发布节奏，想清楚再动手。</span>
+        </button>
+      </div>
+    </section>
+  </div>
+</div>
 <script src="icons.js"></script>
 <script src="app.js"></script>
 </body>

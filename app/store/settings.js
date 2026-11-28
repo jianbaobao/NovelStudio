@@ -103,6 +103,7 @@ const DEFAULTS = {
     railCollapsed: false,
     lastProjectId: '',
     lastView: 'studio',
+    onboarded: false,
     windowBounds: null,
   },
   db: {
