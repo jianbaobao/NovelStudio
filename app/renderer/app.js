@@ -19,6 +19,7 @@ const state = {
   presets: null,
   providerId: 'deepseek',
   fetched: null,
+  update: null,
 };
 
 function toast(text, kind) {
@@ -613,6 +614,171 @@ async function obRunSandbox() {
   }
 }
 
+/* ---------------- 内置 OTA 升级 ---------------- */
+const UPDATE_SEEN_KEY = 'ns.update.seen';
+
+function compareVer(a, b) {
+  const pa = String(a).replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+  const pb = String(b).replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+/** 把 markdown 更新说明拍平成纯文本，避免弹窗里出现一堆 ## */
+function formatNotes(md) {
+  if (!md) return '（这个版本没有写更新说明）';
+  const BT = String.fromCharCode(96);
+  const codeRe = new RegExp(BT + '([^' + BT + ']+)' + BT, 'g');
+  return String(md)
+    .split('\n')
+    .map(function (line) {
+      return line
+        .replace(/^#{1,6}\s*/, '')
+        .replace(/^\s*[-*]\s+/, '· ')
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(codeRe, '$1')
+        .replace(/\[(.+?)\]\((.+?)\)/g, '$1（$2）');
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function openUpdateModal() {
+  const mask = $('#updateMask');
+  if (!mask) return;
+  mask.hidden = false;
+  $('#ubNotes').textContent = '';
+  $('#ubProgress').hidden = true;
+  $('#ubInstall').disabled = true;
+  $('#ubInstall').textContent = '下载并安装';
+  runUpdateCheck(true);
+}
+
+function closeUpdateModal() {
+  const mask = $('#updateMask');
+  if (mask) mask.hidden = true;
+}
+
+async function runUpdateCheck(force) {
+  const sub = $('#ubSub');
+  if (sub) sub.textContent = '正在检查最新版本…';
+  try {
+    const info = await invoke('update:check', { force: !!force });
+    state.update = info;
+    const ahead = !info.hasUpdate && info.latest && compareVer(info.current, info.latest) > 0;
+    if (sub) {
+      sub.textContent = info.hasUpdate
+        ? ('发现新版本 ' + info.latest + '，可直接下载安装')
+        : ahead
+          ? ('本地版本比发布页更新（发布页 v' + info.latest + '）')
+          : ('已是最新版本（' + info.current + '）');
+    }
+    if ($('#ubCurrent')) $('#ubCurrent').textContent = 'v' + info.current;
+    if ($('#ubLatest')) $('#ubLatest').textContent = 'v' + info.latest;
+    if ($('#ubNotes')) $('#ubNotes').textContent = formatNotes(info.notes);
+    const btn = $('#ubInstall');
+    if (btn) {
+      btn.disabled = !info.hasUpdate || !info.setup;
+      btn.textContent = info.hasUpdate ? '下载并安装' : '已是最新';
+    }
+    const ver = $('#sbVersion');
+    if (ver) {
+      ver.classList.toggle('has-update', !!info.hasUpdate);
+      ver.title = info.hasUpdate ? ('发现新版本 v' + info.latest + '，点击升级') : '检查更新';
+      if (info.hasUpdate && force !== 'silent') { /* 弹窗里已提示 */ }
+    }
+    // 静默检查：只在有新版本时提醒一次
+    if (force === 'silent' && info.hasUpdate) {
+      let seen = '';
+      try { seen = localStorage.getItem(UPDATE_SEEN_KEY) || ''; } catch (e) {}
+      if (seen !== info.latest) {
+        try { localStorage.setItem(UPDATE_SEEN_KEY, info.latest); } catch (e) {}
+        toast('发现新版本 v' + info.latest + '，点右下角版本号即可升级', 'ok');
+      }
+    }
+    return info;
+  } catch (e) {
+    if (sub) sub.textContent = '检查失败：' + e.message;
+    if ($('#ubNotes')) $('#ubNotes').textContent = '也可以直接打开发布页手动下载：github.com/jianbaobao/NovelStudio/releases';
+    const ver = $('#sbVersion');
+    if (ver) ver.title = '检查更新失败，点击重试';
+    return null;
+  }
+}
+
+async function downloadAndInstall() {
+  const btn = $('#ubInstall');
+  const bar = $('#ubProgress');
+  const fill = $('#ubBar');
+  const txt = $('#ubBarText');
+  btn.disabled = true;
+  btn.textContent = '下载中…';
+  bar.hidden = false;
+  const ver = $('#sbVersion');
+  if (ver) ver.classList.add('updating');
+  try {
+    const res = await invoke('update:download');
+    if (fill) fill.style.width = '100%';
+    if (txt) txt.textContent = '已完成';
+    const ok = await dialogConfirm('下载完成（' + Math.round(res.size / 1048576) + ' MB），现在开始安装？程序会自动退出，安装完成后请重新打开。');
+    if (!ok) { btn.disabled = false; btn.textContent = '下载并安装'; if (ver) ver.classList.remove('updating'); return; }
+    await invoke('update:install', { file: res.file });
+    toast('正在安装，程序即将退出…', 'ok');
+    setTimeout(function () { invoke('app:quit').catch(function () {}); }, 1200);
+  } catch (e) {
+    toast('升级失败：' + e.message, 'err');
+    btn.disabled = false;
+    btn.textContent = '重试下载';
+    if (ver) ver.classList.remove('updating');
+  }
+}
+
+async function dialogConfirm(text) {
+  return new Promise(function (resolve) {
+    const mask = $('#modalMask');
+    const modal = $('#modal');
+    modal.innerHTML = '<h3>确认</h3><p style="font-size:12.5px;line-height:1.9;color:#b7bed6">' + escapeHtml(text) + '</p>' +
+      '<div class="row-actions"><button class="btn ghost" id="mcNo">稍后</button><button class="btn primary" id="mcYes">立即安装</button></div>';
+    mask.hidden = false;
+    $('#mcNo').onclick = function () { mask.hidden = true; resolve(false); };
+    $('#mcYes').onclick = function () { mask.hidden = true; resolve(true); };
+  });
+}
+
+async function wireUpdate() {
+  const ver = $('#sbVersion');
+  if (ver) ver.onclick = openUpdateModal;
+  const close = $('#ubClose');
+  if (close) close.onclick = closeUpdateModal;
+  const mask = $('#updateMask');
+  if (mask) mask.addEventListener('click', function (e) { if (e.target === mask) closeUpdateModal(); });
+  const install = $('#ubInstall');
+  if (install) install.onclick = downloadAndInstall;
+  const rel = $('#ubRelease');
+  if (rel) rel.onclick = function () {
+    const info = state.update || {};
+    invoke('update:openRelease', { url: info.page || '' });
+  };
+  const folder = $('#ubFolder');
+  if (folder) folder.onclick = function () { invoke('update:openFolder'); };
+
+  window.api.on('update:progress', function (p) {
+    if (!p) return;
+    const fill = $('#ubBar');
+    const txt = $('#ubBarText');
+    if (fill) fill.style.width = (p.pct || 0) + '%';
+    if (txt) txt.textContent = (p.pct || 0) + '%';
+  });
+
+  // 启动后静默检查一次（不打扰用户）
+  setTimeout(function () { runUpdateCheck('silent'); }, 4500);
+}
+
 /* ---------------- AI 服务商 ---------------- */
 async function loadPresets() {
   if (state.presets) return state.presets;
@@ -997,6 +1163,8 @@ function bind() {
     setBrowserOpen(true);
     startJob(jobPayload('publish', { chaptersPerRun: 1, onlyIndex: state.chapterIndex, fillBookMeta: true }));
   };
+
+  wireUpdate();
 
   // 首次启动引导
   const skip = $('#obSkip');

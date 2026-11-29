@@ -10,8 +10,10 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v1.1.2（最新）** | [Moyin-NovelStudio-Setup-1.1.2-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.1.2/Moyin-NovelStudio-Setup-1.1.2-x64.exe) | 安装版（78 MB）：选目录、建快捷方式、可卸载 |
-|  | [Moyin-NovelStudio-Portable-1.1.2.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.1.2/Moyin-NovelStudio-Portable-1.1.2.exe) | 便携版（78 MB）：单文件免安装，首次启动自解压约 30 秒 |
+| **v1.2.0（最新）** | [Moyin-NovelStudio-Setup-1.2.0-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.2.0/Moyin-NovelStudio-Setup-1.2.0-x64.exe) | 安装版（78 MB）：选目录、建快捷方式、可卸载 |
+|  | [Moyin-NovelStudio-Portable-1.2.0.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.2.0/Moyin-NovelStudio-Portable-1.2.0.exe) | 便携版（78 MB）：单文件免安装，首次启动自解压约 30 秒 |
+
+装过一次之后就不必再手动下载了：**应用内置 OTA 升级** —— 点右下角版本号即可检查更新、看更新说明、下载并静默安装。
 
 全部版本见 [Releases](https://github.com/jianbaobao/NovelStudio/releases)。应用未做代码签名，Windows 可能提示「未知发布者」，选择「仍要运行」即可。
 
@@ -34,6 +36,8 @@
 | 首次启动引导（选服务商 → 定方向 → 试跑一章） | AI 服务商（多端点切换 + 测试连接） |
 | --- | --- |
 | ![引导](docs/screens/ui-onboard.png) | ![AI 服务商](docs/screens/ui-ai.png) |
+
+![内置 OTA 升级](docs/screens/ui-update.png)
 
 ![训练数据库](docs/screens/db-1180x780.png)
 

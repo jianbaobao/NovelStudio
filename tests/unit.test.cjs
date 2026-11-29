@@ -1660,6 +1660,107 @@ it('listModels()：结构不认识时报错而不是静默返回空', function (
 });
 
 
+suite('update/updater.js · 内置 OTA 升级');
+
+const UPD = req('update/updater.js');
+
+it('compareVersions()：按数值比较，不按字符串', function () {
+  assert.equal(UPD.compareVersions('1.2.0', '1.10.0'), -1, '1.2 < 1.10');
+  assert.equal(UPD.compareVersions('v1.10.0', '1.2.0'), 1, 'v1.10 > 1.2');
+  assert.equal(UPD.compareVersions('1.1.2', '1.1.2'), 0, '相等');
+  assert.equal(UPD.compareVersions('1.1', '1.1.0'), 0, '缺位补 0');
+  assert.equal(UPD.compareVersions('1.1.3-beta.1', '1.1.2'), 1, '带后缀也能比');
+});
+
+it('isNewer()：只有更高版本才算更新', function () {
+  assert.equal(UPD.isNewer('1.2.0', '1.1.2'), true);
+  assert.equal(UPD.isNewer('1.1.2', '1.1.2'), false);
+  assert.equal(UPD.isNewer('1.1.1', '1.1.2'), false);
+});
+
+it('pickAsset()：优先安装版，其次便携版', function () {
+  const setup = UPD.pickAsset([{ name: 'A-Portable-1.exe' }, { name: 'A-Setup-1-x64.exe' }]);
+  assert.includes(setup.name, 'Setup');
+  const only = UPD.pickAsset([{ name: 'A-Portable-1.exe' }, { name: 'notes.txt' }]);
+  assert.includes(only.name, 'Portable');
+  assert.equal(UPD.pickAsset([]), null);
+});
+
+it('check()：解析 release，判断有新版本并挑出安装包', function () {
+  const up = new UPD.Updater({ current: '1.1.2', repo: 'x/y' });
+  return withFetch(function (url) {
+    assert.includes(url, 'releases/latest', '请求 latest release');
+    return {
+      ok: true, status: 200,
+      json: function () {
+        return {
+          tag_name: 'v1.2.0',
+          html_url: 'https://github.com/x/y/releases/tag/v1.2.0',
+          body: '修复了一些问题',
+          published_at: '2026-11-30T00:00:00Z',
+          assets: [
+            { name: 'Moyin-Portable-1.2.0.exe', size: 100, browser_download_url: 'https://x/p.exe', content_type: 'application/octet-stream' },
+            { name: 'Moyin-Setup-1.2.0-x64.exe', size: 200, browser_download_url: 'https://x/s.exe', content_type: 'application/octet-stream' },
+          ],
+        };
+      },
+    };
+  }, async function () {
+    const info = await up.check(true);
+    assert.equal(info.latest, '1.2.0');
+    assert.equal(info.current, '1.1.2');
+    assert.equal(info.hasUpdate, true, '有新版本');
+    assert.includes(info.setup.name, 'Setup', '选中安装版');
+    assert.equal(info.page, 'https://github.com/x/y/releases/tag/v1.2.0');
+  });
+});
+
+it('check()：同版本时 hasUpdate=false', function () {
+  const up = new UPD.Updater({ current: '1.2.0', repo: 'x/y' });
+  return withFetch(function () {
+    return { ok: true, status: 200, json: function () { return { tag_name: 'v1.2.0', assets: [] }; } };
+  }, async function () {
+    const info = await up.check(true);
+    assert.equal(info.hasUpdate, false);
+  });
+});
+
+it('check()：404 / 网络错误给出可读信息', function () {
+  const up = new UPD.Updater({ current: '1.0.0', repo: 'x/y' });
+  return withFetch(function () { return { ok: false, status: 404 }; }, async function () {
+    let err = null;
+    try { await up.check(true); } catch (e) { err = e; }
+    assert.ok(err, '应抛错');
+    assert.includes(err.message, '还没有发布过版本');
+  });
+});
+
+it('check()：10 分钟内命中缓存', function () {
+  const up = new UPD.Updater({ current: '1.0.0', repo: 'x/y' });
+  let calls = 0;
+  return withFetch(function () {
+    calls++;
+    return { ok: true, status: 200, json: function () { return { tag_name: 'v1.0.0', assets: [] }; } };
+  }, async function () {
+    await up.check(true);
+    await up.check(false);
+    assert.equal(calls, 1, '只请求一次');
+  });
+});
+
+it('download()：没有安装包时直接报错，不发起下载', function () {
+  const up = new UPD.Updater({ current: '1.0.0', repo: 'x/y' });
+  return withFetch(function () {
+    return { ok: true, status: 200, json: function () { return { tag_name: 'v1.1.0', assets: [] }; } };
+  }, async function () {
+    let err = null;
+    try { await up.download(); } catch (e) { err = e; }
+    assert.ok(err, '应抛错');
+    assert.includes(err.message, '没有可用的 Windows 安装包');
+  });
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

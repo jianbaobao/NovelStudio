@@ -203,6 +203,21 @@ async function runPicker(opts) {
     check('shot:studio', fs.statSync(fStudio).size > 20000, { file: fStudio, bytes: fs.statSync(fStudio).size });
   } catch (e) { check('shot:studio', false, e.message); }
 
+  // 4.4b2) 内置 OTA：打开升级弹窗并截图
+  try {
+    await js("(function(){ var b=document.getElementById('sbVersion'); if(b){ b.click(); return true; } return false; })()");
+    await sleep(2200);
+    const shown = await js("(function(){ var m=document.getElementById('updateMask'); return !!(m && !m.hidden); })()");
+    const cur = await js("(function(){ return (document.getElementById('ubCurrent')||{}).textContent || ''; })()");
+    check('update:modal', !!shown && /^v?\d/.test(cur), { visible: shown, current: cur });
+    const imgUp = await opts.mainWindow.webContents.capturePage();
+    const fUp = path.join(SHOT_DIR, 'ui-update.png');
+    fs.writeFileSync(fUp, imgUp.toPNG());
+    check('shot:update', fs.statSync(fUp).size > 15000, { file: fUp, bytes: fs.statSync(fUp).size });
+    await js("(function(){ var c=document.getElementById('ubClose'); if(c) c.click(); return true; })()");
+    await sleep(300);
+  } catch (e) { check('update:modal', false, e.message); }
+
   // 4.4c) 训练数据库窗口截图
   try {
     await js("window.api.invoke('db:openWindow')");

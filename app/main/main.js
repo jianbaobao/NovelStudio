@@ -8,6 +8,7 @@ const { Settings } = require('../store/settings.js');
 const { ProjectStore } = require('../store/projects.js');
 const { TrainingDB } = require('../store/training.js');
 const { KnowledgeIndex } = require('../store/knowledge.js');
+const { Updater } = require('../update/updater.js');
 const { AI } = require('../ai/llm.js');
 const { Writer } = require('../ai/writer.js');
 const { BrowserManager } = require('../browser/manager.js');
@@ -69,11 +70,12 @@ function bootstrap() {
   const projects = new ProjectStore(dir);
   const training = new TrainingDB(dir, logger, settings);
   const knowledge = new KnowledgeIndex(dir, logger, settings);
+  const updater = new Updater({ current: app.getVersion() });
   const ai = new AI(settings, logger);
   const writer = new Writer({ ai, projects, training, knowledge, settings, logger });
   const publisher = new Publisher({ settings, projects, logger, shotDir: path.join(dir, 'shots') });
   const deps = {
-    logger, settings, projects, training, knowledge, ai, writer, publisher, dir,
+    logger, settings, projects, training, knowledge, ai, writer, publisher, updater, dir,
     getDriver: getDriver,
   };
   const runner = new JobRunner(deps);
@@ -214,6 +216,23 @@ function registerIpc() {
   handle('ai:presets', () => require('../ai/providers.js').PRESETS);
   handle('ai:test', async (p) => ctx.ai.test(p && p.provider));
   handle('ai:models', async (p) => ctx.ai.listModels(p && p.provider));
+
+  // —— 内置 OTA 升级 ——
+  handle('update:check', async (p) => ctx.updater.check(!!(p && p.force)));
+  handle('update:download', async () => {
+    const r = await ctx.updater.download((pr) => broadcast('update:progress', pr));
+    return { file: r.file, size: r.size };
+  });
+  handle('update:install', (p) => ctx.updater.runInstaller(p && p.file, { relaunch: true }));
+  handle('update:openRelease', async (p) => {
+    const url = (p && p.url) || 'https://github.com/jianbaobao/NovelStudio/releases/latest';
+    await shell.openExternal(url);
+    return true;
+  });
+  handle('update:openFolder', () => {
+    shell.openPath(ctx.updater.installDirHint());
+    return true;
+  });
   handle('settings:set', (patch) => { ctx.settings.patch(patch); send('settings:changed', ctx.settings.get()); return ctx.settings.get(); });
   handle('settings:reset', () => ctx.settings.reset());
 
@@ -408,6 +427,7 @@ function registerIpc() {
   handle('app:logs', () => ctx.logger.tail(200));
   handle('app:dataDir', () => ctx.dir);
   handle('app:openDataDir', () => { shell.openPath(ctx.dir); return tinytrue; });
+  handle('app:quit', () => { setTimeout(() => app.quit(), 400); return true; });
 }
 
 function tinytrue(){ return true; }

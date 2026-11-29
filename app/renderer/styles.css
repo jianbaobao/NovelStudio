@@ -748,6 +748,57 @@ select.input {
 .input-row .btn { height: 36px; flex: 0 0 auto; }
 .field-note { font-size: 10.5px; color: #6f7a97; margin-left: 6px; font-weight: 400; }
 
+/* ---------- 内置 OTA 升级 ---------- */
+.sb-ver {
+  background: transparent; border: 1px solid transparent; color: #79839e;
+  font-family: inherit; font-size: 11.5px; padding: 2px 8px; border-radius: 7px; cursor: pointer;
+  transition: color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease);
+}
+.sb-ver:hover { color: #e9ebf4; background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.08); }
+.sb-ver.updating { color: #ffd9a8; border-color: rgba(247,185,85,.45); background: rgba(247,185,85,.1); }
+.sb-ver.has-update { color: #c9bfff; border-color: rgba(124,92,255,.5); background: rgba(124,92,255,.14); }
+.sb-ver.has-update::after {
+  content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: #7c5cff; margin-left: 6px; vertical-align: middle;
+  box-shadow: 0 0 8px rgba(124,92,255,.9);
+}
+
+.update-mask {
+  position: fixed; inset: 0; z-index: 96; display: grid; place-items: center;
+  background: rgba(4, 6, 11, .66); backdrop-filter: blur(5px);
+}
+.update-mask[hidden] { display: none; }
+.update-box {
+  width: min(560px, 92vw); max-height: 86vh; overflow: auto;
+  background: linear-gradient(180deg, #171c2c, #10141f);
+  border: 1px solid rgba(255,255,255,.08); border-radius: 18px; padding: 20px 22px;
+  box-shadow: 0 30px 80px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.06);
+}
+.ub-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.ub-head h2 { font-size: 16px; letter-spacing: .3px; }
+.ub-head p { font-size: 11.5px; color: #79839e; margin-top: 3px; }
+.ub-close { margin-left: auto; background: transparent; border: 0; color: #79839e; font-size: 12px; cursor: pointer; font-family: inherit; }
+.ub-close:hover { color: #fff; }
+.ub-versions { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.ub-ver {
+  flex: 1; background: rgba(8, 11, 18, .8); border: 1px solid rgba(255,255,255,.06);
+  border-radius: 12px; padding: 10px 14px;
+}
+.ub-ver span { display: block; font-size: 10.5px; color: #6f7a97; letter-spacing: .4px; margin-bottom: 4px; }
+.ub-ver b { font-size: 16px; letter-spacing: .4px; }
+.ub-arrow { color: #4d5872; }
+.ub-notes {
+  font-size: 12px; line-height: 1.85; color: #a8b1c8; background: rgba(8, 11, 18, .7);
+  border: 1px solid rgba(255,255,255,.05); border-radius: 12px; padding: 12px 14px;
+  max-height: 220px; overflow: auto; white-space: pre-wrap; user-select: text;
+}
+.ub-progress { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.ub-progress[hidden] { display: none; }
+.ub-bar { flex: 1; height: 8px; border-radius: 999px; background: rgba(6,9,16,.95); overflow: hidden; border: 1px solid rgba(255,255,255,.06); }
+.ub-bar > i { display: block; height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #7c5cff, #22d3ee); transition: width .2s ease; }
+.ub-progress span { font-size: 11.5px; color: #9aa3bd; font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+.ub-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
 /* ---------- 自适应 ---------- */
 @media (max-width: 1240px) {
   :root { --bpw: 48%; }

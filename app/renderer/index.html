@@ -339,12 +339,40 @@
     </main>
   </div>
 
+  <div class="update-mask" id="updateMask" hidden>
+    <div class="update-box">
+      <div class="ub-head">
+        <div class="logo small"><svg viewBox="0 0 24 24"><use href="#i-refresh"/></svg></div>
+        <div>
+          <h2>软件更新</h2>
+          <p id="ubSub">正在检查最新版本…</p>
+        </div>
+        <button class="ub-close" id="ubClose">关闭</button>
+      </div>
+      <div class="ub-versions">
+        <div class="ub-ver"><span>当前版本</span><b id="ubCurrent">—</b></div>
+        <div class="ub-arrow">→</div>
+        <div class="ub-ver"><span>最新版本</span><b id="ubLatest">—</b></div>
+      </div>
+      <div class="ub-notes" id="ubNotes"></div>
+      <div class="ub-progress" id="ubProgress" hidden>
+        <div class="ub-bar"><i id="ubBar"></i></div>
+        <span id="ubBarText">0%</span>
+      </div>
+      <div class="ub-foot">
+        <button class="btn ghost small" id="ubRelease">打开发布页</button>
+        <button class="btn ghost small" id="ubFolder">下载目录</button>
+        <button class="btn primary" id="ubInstall">下载并安装</button>
+      </div>
+    </div>
+  </div>
+
   <footer class="statusbar">
     <div class="sb-left"><span class="sb-dot"></span><span id="statusText">就绪</span></div>
     <div class="sb-right">
       <span id="sbProject" class="muted">—</span>
       <span id="sbMock" class="muted">沙盒未启动</span>
-      <span id="sbVersion" class="muted">v1.0.0</span>
+      <button id="sbVersion" class="sb-ver" title="检查更新">v1.0.0</button>
     </div>
   </footer>
 </div>
