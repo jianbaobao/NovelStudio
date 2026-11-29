@@ -7,6 +7,7 @@ const { Logger } = require('../util/logger.js');
 const { Settings } = require('../store/settings.js');
 const { ProjectStore } = require('../store/projects.js');
 const { TrainingDB } = require('../store/training.js');
+const { KnowledgeIndex } = require('../store/knowledge.js');
 const { AI } = require('../ai/llm.js');
 const { Writer } = require('../ai/writer.js');
 const { BrowserManager } = require('../browser/manager.js');
@@ -67,11 +68,12 @@ function bootstrap() {
   const settings = new Settings(dir);
   const projects = new ProjectStore(dir);
   const training = new TrainingDB(dir, logger, settings);
+  const knowledge = new KnowledgeIndex(dir, logger, settings);
   const ai = new AI(settings, logger);
-  const writer = new Writer({ ai, projects, training, settings, logger });
+  const writer = new Writer({ ai, projects, training, knowledge, settings, logger });
   const publisher = new Publisher({ settings, projects, logger, shotDir: path.join(dir, 'shots') });
   const deps = {
-    logger, settings, projects, training, ai, writer, publisher, dir,
+    logger, settings, projects, training, knowledge, ai, writer, publisher, dir,
     getDriver: getDriver,
   };
   const runner = new JobRunner(deps);
@@ -359,6 +361,32 @@ function registerIpc() {
   handle('db:search', (q) => ctx.training.search(q.query, { k: q.k || 10, category: q.category }));
   handle('db:reindex', () => { ctx.training.buildIndex(); return ctx.training.ensureIndexManifest(); });
   handle('db:chunks', (id) => ctx.training.chunks(id));
+
+  // —— 外部知识库（只读挂载）——
+  handle('kb:roots', () => ctx.knowledge.listRoots());
+  handle('kb:add', async () => {
+    const res = await dialog.showOpenDialog(dbWindow || mainWindow, { title: '挂载知识库目录（只读）', properties: ['openDirectory'] });
+    if (res.canceled || !res.filePaths.length) return null;
+    const root = ctx.knowledge.addRoot(res.filePaths[0]);
+    broadcast('kb:changed', {});
+    return root;
+  });
+  handle('kb:addPath', (p) => {
+    const root = ctx.knowledge.addRoot(p.path, p.name);
+    broadcast('kb:changed', {});
+    return root;
+  });
+  handle('kb:remove', (id) => { ctx.knowledge.removeRoot(id); broadcast('kb:changed', {}); return true; });
+  handle('kb:scan', async (p) => {
+    const res = await ctx.knowledge.scan({ onProgress: (pr) => broadcast('kb:progress', pr) });
+    broadcast('kb:changed', {});
+    return res;
+  });
+  handle('kb:search', (p) => ctx.knowledge.search(p.query, { k: p.k || 20, category: p.category }));
+  handle('kb:snippets', (p) => ctx.knowledge.snippets(p.id, p.query, p.maxChars));
+  handle('kb:stats', () => ctx.knowledge.stats());
+  handle('kb:list', (p) => ctx.knowledge.list(p || {}));
+  handle('kb:open', (p) => { if (p && p.abs) shell.showItemInFolder(p.abs); return true; });
 
   handle('db:openWindow', () => { createDbWindow(); return true; });
   handle('app:openExternal', (url) => { shell.openExternal(url); return true; });

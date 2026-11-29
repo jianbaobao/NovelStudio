@@ -32,6 +32,31 @@
 .search-box svg { width: 14px; height: 14px; color: var(--muted); }
 .search-box input { background: transparent; border: 0; outline: none; color: var(--text); font-size: 12.5px; width: 100%; font-family: inherit; }
 
+.mode-tabs { display: flex; align-items: center; gap: 6px; padding: 10px 16px 0; }
+.mode-tab {
+  background: rgba(255,255,255,.03); border: 1px solid var(--line); color: var(--text-2);
+  border-radius: 9px; padding: 5px 12px; font-size: 12px; cursor: pointer; font-family: inherit;
+}
+.mode-tab.active { background: rgba(124,92,255,.16); border-color: rgba(124,92,255,.45); color: #d9d2ff; }
+.mode-hint { margin-left: auto; font-size: 11px; color: var(--muted); }
+.kb-roots { display: flex; flex-direction: column; gap: 6px; }
+.kb-root {
+  background: rgba(12,15,23,.7); border: 1px solid var(--line-soft); border-radius: 9px; padding: 8px 10px;
+}
+.kb-root b { display: block; font-size: 12px; color: var(--text); margin-bottom: 2px; word-break: break-all; }
+.kb-root span { font-size: 10.5px; color: var(--muted); display: block; word-break: break-all; }
+.kb-root .kb-del { float: right; background: transparent; border: 0; color: var(--muted); cursor: pointer; font-size: 11px; }
+.kb-root .kb-del:hover { color: var(--danger); }
+.kb-actions { display: flex; gap: 6px; margin-top: 8px; }
+.kb-actions .mini-btn {
+  flex: 1; background: rgba(255,255,255,.04); border: 1px solid var(--line); color: var(--text-2);
+  border-radius: 8px; padding: 6px 0; font-size: 11.5px; cursor: pointer; font-family: inherit;
+}
+.kb-actions .mini-btn:hover { color: #fff; border-color: rgba(124,92,255,.5); background: rgba(124,92,255,.14); }
+.kb-file { display: grid; grid-template-columns: 1fr 92px 64px; gap: 8px; align-items: center; }
+.kb-file .kb-name { font-size: 12.4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-file .kb-rel { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .db-main { display: grid; grid-template-columns: 216px 1fr 360px; min-height: 0; }
 .db-tree { border-right: 1px solid var(--line-soft); overflow: auto; padding: 14px 12px; background: rgba(10,13,20,.5); }
 .tree-head { font-size: 11px; color: var(--muted); letter-spacing: .6px; margin: 6px 0 8px; }

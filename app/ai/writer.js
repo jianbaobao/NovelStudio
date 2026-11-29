@@ -2,10 +2,11 @@
 const { truncate, countWords, sleep } = require('../util/core.js');
 
 class Writer {
-  constructor({ ai, projects, training, settings, logger }) {
+  constructor({ ai, projects, training, knowledge, settings, logger }) {
     this.ai = ai;
     this.projects = projects;
     this.training = training;
+    this.knowledge = knowledge || null;
     this.settings = settings;
     this.logger = logger;
   }
@@ -77,13 +78,25 @@ class Writer {
 
   refsFor(project, outlineItem) {
     if (!this.settings.get('writing.useTrainingRefs', true)) return [];
+    const refs = [];
+    const query = (outlineItem && (outlineItem.goal + ' ' + outlineItem.conflict) || '') + ' ' + (project.meta.tone || '');
     try {
-      return this.training.references({
+      refs.push.apply(refs, this.training.references({
         genre: project.meta.genre,
         count: this.settings.get('writing.refsCount', 4),
-        extraQuery: (outlineItem && outlineItem.goal || '') + ' ' + (project.meta.tone || ''),
-      });
-    } catch (e) { return []; }
+        extraQuery: query,
+      }) || []);
+    } catch (e) { /* 训练库不可用时忽略 */ }
+    // 知识库（只读挂载）优先取技法/结构类片段，作为写法参考
+    if (this.knowledge) {
+      try {
+        const kbRefs = this.knowledge.references({ genre: project.meta.genre, query: query, count: 2 }) || [];
+        for (let i = 0; i < kbRefs.length; i++) {
+          refs.push({ text: kbRefs[i].text, category: kbRefs[i].category, name: kbRefs[i].name, source: 'kb' });
+        }
+      } catch (e) { /* 知识库未建索引时忽略 */ }
+    }
+    return refs;
   }
 
   async writeChapters(projectId, { count = 3, targetWords, onEvent, signal } = {}) {

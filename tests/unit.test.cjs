@@ -1461,6 +1461,116 @@ it('切换服务商后顶层字段跟随（syncProvider）', function () {
 });
 
 
+suite('store/knowledge.js · 知识库只读挂载');
+
+const KnowledgeIndex = req('store/knowledge.js').KnowledgeIndex;
+
+function seedKb(label) {
+  const dir = tmpDir(label);
+  const root = path.join(dir, 'kb-root');
+  fs.mkdirSync(path.join(root, '01-写作技法'), { recursive: true });
+  fs.mkdirSync(path.join(root, '08-全网检索', 'raw'), { recursive: true });
+  fs.writeFileSync(path.join(root, '01-写作技法', '黄金三章.md'), [
+    '# 黄金三章',
+    '第一章要在 1500 字内给出危机、错位或异常，让读者有继续读的理由。',
+    '第二章建立主角的目标与阻力，给出第一个小爽点。',
+    '第三章给出更大的悬念，并把对手立住。',
+  ].join('\n\n'), 'utf8');
+  fs.writeFileSync(path.join(root, '01-写作技法', '爽点节奏.md'), '爽点要密，但必须有起伏。打脸之前先压，压得越狠，反弹越爽。', 'utf8');
+  fs.writeFileSync(path.join(root, '08-全网检索', '02-技法-爽点_节奏-abc.md'), '# 爽点节奏\n\n爽点设计的三段式：压—爆—余震。', 'utf8');
+  fs.writeFileSync(path.join(root, '08-全网检索', 'raw', '02-技法-爽点_节奏-abc.json'), JSON.stringify({
+    query: '爽点 节奏', engine: '百度',
+    results: [{ title: '爽点三段式', summary: '压爆余震的节奏设计', excerpt: '先压后爆' }],
+  }), 'utf8');
+  fs.writeFileSync(path.join(root, '备注.txt'), '这是根目录下的一个说明文件。', 'utf8');
+  const settings = new Settings(path.join(dir, 'data'));
+  const kb = new KnowledgeIndex(path.join(dir, 'data'), null, settings);
+  const added = kb.addRoot(root, '测试知识库');
+  return { kb: kb, root: root, dir: dir, added: added };
+}
+
+it('addRoot()：挂载目录并持久化，重复挂载报错', function () {
+  const ctx = seedKb('kb-add');
+  const roots = ctx.kb.listRoots();
+  assert.equal(roots.length, 1, '1 个挂载点');
+  assert.equal(roots[0].name, '测试知识库');
+  let err = null;
+  try { ctx.kb.addRoot(ctx.root); } catch (e) { err = e; }
+  assert.ok(err, '重复挂载应该报错');
+  assert.includes(err.message, '已经挂载');
+  // 新实例能读回
+  const kb2 = new KnowledgeIndex(ctx.kb.dir.replace(/[\\/]kb$/, ''), null, null);
+  assert.equal(kb2.listRoots().length, 1, '重启后仍能看到挂载点');
+});
+
+it('scan()：只收文本类文件，分类按目录名推断', async function () {
+  const ctx = seedKb('kb-scan');
+  const res = await ctx.kb.scan({});
+  assert.equal(res.files, 5, '5 个文本文件（md/json/txt）');
+  const byCat = {};
+  ctx.kb.files.forEach(function (f) { byCat[f.category] = (byCat[f.category] || 0) + 1; });
+  assert.equal(byCat['写作技法'], 2, '01-写作技法 目录 → 写作技法');
+  assert.equal(byCat['外部情报'], 2, '08-全网检索 目录 → 外部情报');
+  assert.ok(ctx.kb.files.every(function (f) { return f.chars > 0 && f.tokens > 0; }), '每个文件都有字数与词数');
+});
+
+it('scan()：raw/*.json 与同名 .md 视为重复，检索时隐藏', async function () {
+  const ctx = seedKb('kb-dup');
+  await ctx.kb.scan({});
+  const hidden = ctx.kb.files.filter(function (f) { return f.hidden; });
+  assert.equal(hidden.length, 1, '1 个 raw json 被隐藏');
+  assert.includes(hidden[0].rel, 'raw', '隐藏的是 raw 目录里的 json');
+  const hits = ctx.kb.search('爽点 节奏 三段式', { k: 10 });
+  assert.ok(hits.length > 0, '有命中');
+  assert.ok(hits.every(function (h) { return !/raw[\\/]/.test(h.rel); }), '结果里不出现被隐藏的 raw json');
+});
+
+it('search()：能按主题词命中对应文档，score 降序', function () {
+  const ctx = seedKb('kb-search');
+  return ctx.kb.scan({}).then(function () {
+    const hits = ctx.kb.search('黄金三章 开篇', { k: 3 });
+    assert.gt(hits.length, 0, '有命中');
+    assert.includes(hits[0].name, '黄金三章', '第一篇命中的是黄金三章相关文档');
+    for (let i = 1; i < hits.length; i++) assert.gte(hits[i - 1].score, hits[i].score, '按分数降序');
+  });
+});
+
+it('snippets()：json 文件也能抽出标题+摘要，而不是原始键值', function () {
+  const ctx = seedKb('kb-snippet');
+  return ctx.kb.scan({}).then(function () {
+    const jsonFile = ctx.kb.files.find(function (f) { return f.ext === '.json'; });
+    const sn = ctx.kb.snippets(jsonFile.id, '爽点', 400);
+    assert.includes(sn, '检索词', '包含检索词行');
+    assert.ok(sn.indexOf('"results"') < 0, '不再是原始 JSON 结构');
+    assert.includes(sn, '爽点三段式', '包含结果标题');
+  });
+});
+
+it('references()：给写作提供带分类的参考片段', function () {
+  const ctx = seedKb('kb-refs');
+  return ctx.kb.scan({}).then(function () {
+    const refs = ctx.kb.references({ genre: '都市异能', query: '爽点 节奏', count: 2 });
+    assert.gt(refs.length, 0, '返回参考片段');
+    refs.forEach(function (r) {
+      assert.ok(r.text && r.text.length > 0, '有文本');
+      assert.equal(r.source, 'kb', '标记来源为 kb');
+      assert.ok(r.category, '带分类');
+    });
+  });
+});
+
+it('removeRoot()：移除挂载点同时清掉它的文件', function () {
+  const ctx = seedKb('kb-remove');
+  return ctx.kb.scan({}).then(function () {
+    const before = ctx.kb.files.length;
+    assert.gt(before, 0, '先有文件');
+    ctx.kb.removeRoot(ctx.added.id);
+    assert.equal(ctx.kb.listRoots().length, 0, '挂载点已移除');
+    assert.equal(ctx.kb.files.length, 0, '文件索引一并清空');
+  });
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

@@ -33,9 +33,21 @@
       <div class="tree-list" id="treeList"></div>
       <div class="tree-head">标签</div>
       <div class="tag-cloud" id="tagCloud"></div>
+
+      <div class="tree-head" style="margin-top:16px">知识库（只读挂载）</div>
+      <div class="kb-roots" id="kbRoots"></div>
+      <div class="kb-actions">
+        <button class="mini-btn" id="btnKbAdd">挂载目录</button>
+        <button class="mini-btn" id="btnKbScan">构建索引</button>
+      </div>
     </aside>
 
     <section class="db-list">
+      <div class="mode-tabs">
+        <button class="mode-tab active" data-mode="training">素材库</button>
+        <button class="mode-tab" data-mode="kb">知识库</button>
+        <span class="mode-hint" id="kbHint"></span>
+      </div>
       <div class="list-head">
         <span id="listTitle">全部素材</span>
         <span class="muted" id="listMeta"></span>

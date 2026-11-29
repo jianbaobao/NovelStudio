@@ -1,7 +1,10 @@
 'use strict';
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
-const state = { docs: [], filter: { category: '', tag: '' }, active: null, hits: [], stats: null, dupIds: [] };
+const state = {
+  docs: [], filter: { category: '', tag: '' }, active: null, hits: [], stats: null, dupIds: [],
+  mode: 'training', kb: { roots: [], stats: null, files: [], hits: [], active: null },
+};
 
 // 编码标识 → 界面文案（与 app/util/textfile.js 的 ENCODING_LABELS 保持一致）
 const ENC_LABELS = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16LE', 'utf-16be': 'UTF-16BE', gb18030: 'GB18030', gbk: 'GBK' };
@@ -47,6 +50,108 @@ function importStatusText(r) {
   if (!r || !r.fresh && !r.dup) return '就绪';
   if (!r.fresh) return '跳过 ' + r.dup + ' 篇重复素材';
   return '已导入 ' + r.fresh + ' 篇' + (r.dup ? '（跳过 ' + r.dup + ' 篇重复）' : '');
+}
+
+/* ---------------- 知识库（只读挂载） ---------------- */
+async function loadKb() {
+  try {
+    state.kb.roots = await invoke('kb:roots');
+    state.kb.stats = await invoke('kb:stats');
+  } catch (e) {
+    state.kb.roots = [];
+    state.kb.stats = null;
+  }
+  renderKbRoots();
+  const st = state.kb.stats || { files: 0 };
+  const hint = $('#kbHint');
+  if (hint) hint.textContent = st.files ? (st.files + ' 个文件 · ' + Math.round((st.chars || 0) / 10000) + ' 万字') : '未建索引';
+}
+
+function renderKbRoots() {
+  const box = $('#kbRoots');
+  if (!box) return;
+  const roots = state.kb.roots || [];
+  if (!roots.length) {
+    box.innerHTML = '<div class="muted" style="font-size:11px;line-height:1.7">还没有挂载目录。点「挂载目录」选择知识库根目录（只读索引，不会修改原文件）。</div>';
+    return;
+  }
+  box.innerHTML = roots.map(function (r) {
+    return '<div class="kb-root" data-id="' + r.id + '">' +
+      '<button class="kb-del" data-del="' + r.id + '">移除</button>' +
+      '<b>' + esc(r.name) + '</b><span>' + esc(r.path) + '</span>' +
+      '<span>' + (r.fileCount || 0) + ' 个文件' + (r.addedAt ? ' · ' + new Date(r.addedAt).toLocaleDateString('zh-CN') : '') + '</span></div>';
+  }).join('');
+  $$('#kbRoots .kb-del').forEach(function (b) {
+    b.onclick = async function (e) {
+      e.stopPropagation();
+      await invoke('kb:remove', b.dataset.del);
+      await loadKb();
+      if (state.mode === 'kb') renderKbList();
+      toast('已移除挂载目录', 'ok');
+    };
+  });
+}
+
+async function buildKbIndex() {
+  if (!(state.kb.roots || []).length) { toast('先挂载一个目录', 'err'); return; }
+  const off = keyFakeProgress('正在扫描知识库…');
+  try {
+    const res = await invoke('kb:scan');
+    off();
+    await loadKb();
+    toast('索引完成：' + res.files + ' 个文件 · ' + Math.round(res.chars / 10000) + ' 万字 · ' + (res.ms / 1000).toFixed(1) + 's', 'ok');
+    if (state.mode === 'kb') renderKbList();
+  } catch (e) { off(); toast('建索引失败：' + e.message, 'err'); }
+}
+
+async function renderKbList() {
+  const list = $('#docList');
+  const q = ($('#searchInput').value || '').trim();
+  $('#listTitle').textContent = q ? '知识库检索' : '知识库文件';
+  try {
+    if (q) {
+      state.kb.hits = await invoke('kb:search', { query: q, k: 60 });
+    } else {
+      state.kb.files = await invoke('kb:list', { limit: 400 });
+      state.kb.hits = [];
+    }
+  } catch (e) { state.kb.hits = []; state.kb.files = []; }
+  const items = q ? state.kb.hits : state.kb.files.map(function (f) { return Object.assign({ score: null }, f); });
+  $('#listMeta').textContent = items.length + (q ? ' 条命中' : ' 个文件');
+  if (!items.length) {
+    list.innerHTML = '<div class="muted" style="padding:16px">' + ((state.kb.roots || []).length ? '没有匹配的文件' : '还没有挂载知识库目录') + '</div>';
+    return;
+  }
+  list.innerHTML = items.map(function (f) {
+    return '<div class="doc-row kb-file" data-kb="' + esc(f.id) + '">' +
+      '<div><div class="kb-name">' + esc(f.name) + '</div><div class="kb-rel">' + esc(f.rel || '') + '</div></div>' +
+      '<div class="dr-stat"><span class="chip-status">' + esc(f.category || '') + '</span></div>' +
+      '<div class="dr-stat">' + (f.chars || 0).toLocaleString() + ' 字</div>' +
+      '</div>';
+  }).join('');
+  $$('#docList .doc-row').forEach(function (el) { el.onclick = function () { openKbFile(el.dataset.kb, q); }; });
+}
+
+async function openKbFile(id, query) {
+  const all = (state.kb.hits || []).concat(state.kb.files || []);
+  const f = all.find(function (x) { return x.id === id; });
+  if (!f) return;
+  let snippet = '';
+  try { snippet = await invoke('kb:snippets', { id: id, query: query || '', maxChars: 900 }); } catch (e) { snippet = ''; }
+  $('#detailEmpty').hidden = true;
+  const body = $('#detailBody');
+  body.hidden = false;
+  body.innerHTML = [
+    '<h2>' + esc(f.name) + '</h2>',
+    '<div class="sub">' + esc(f.rel || '') + ' · ' + (f.chars || 0).toLocaleString() + ' 字' + (f.score ? ' · score ' + f.score : '') + '</div>',
+    '<div class="kv"><span>分类</span><span>' + esc(f.category || '—') + '</span></div>',
+    '<div class="kv"><span>类型</span><span>' + esc(f.ext || '') + '</span></div>',
+    '<div class="detail-actions"><button class="btn ghost small" id="btnKbOpen">打开所在文件夹</button></div>',
+    '<div class="tree-head">相关段落</div>',
+    '<div class="chunk">' + esc(snippet || '（无匹配段落）') + '</div>',
+  ].join('');
+  const openBtn = $('#btnKbOpen');
+  if (openBtn) openBtn.onclick = function () { invoke('kb:open', { abs: f.abs }); };
 }
 
 function renderTree() {
@@ -225,8 +330,31 @@ function bind() {
   $('#searchInput').oninput = (e) => {
     clearTimeout(searchTimer);
     const v = e.target.value;
-    searchTimer = setTimeout(() => doSearch(v), 320);
+    searchTimer = setTimeout(function () {
+      if (state.mode === 'kb') renderKbList();
+      else doSearch(v);
+    }, 320);
   };
+
+  // 知识库
+  $$('.mode-tab').forEach(function (t) {
+    t.onclick = function () {
+      state.mode = t.dataset.mode;
+      $$('.mode-tab').forEach(function (x) { x.classList.toggle('active', x === t); });
+      $('#searchInput').value = '';
+      if (state.mode === 'kb') renderKbList();
+      else renderList();
+    };
+  });
+  $('#btnKbAdd').onclick = async function () {
+    try {
+      const root = await invoke('kb:add');
+      if (!root) return;
+      await loadKb();
+      toast('已挂载：' + root.name + '，点「构建索引」开始扫描', 'ok');
+    } catch (e) { toast('挂载失败：' + e.message, 'err'); }
+  };
+  $('#btnKbScan').onclick = buildKbIndex;
 
   const list = document.querySelector('.db-list');
   ['dragenter', 'dragover'].forEach(ev => list.addEventListener(ev, (e) => {
@@ -249,10 +377,17 @@ function bind() {
   });
 
   window.api.on('db:changed', () => reload());
+  window.api.on('kb:changed', () => loadKb());
+  window.api.on('kb:progress', (p) => {
+    if (!p) return;
+    if (p.done) $('#dbStatus').textContent = '索引完成：' + p.files + ' 个文件';
+    else $('#dbStatus').textContent = '扫描中… 已处理 ' + (p.scanned || 0) + ' 个文件';
+  });
 }
 
 (async function boot() {
   bind();
   await reload();
+  await loadKb();
   $('#dbStatus').textContent = '已加载 ' + state.docs.length + ' 篇素材';
 })();
