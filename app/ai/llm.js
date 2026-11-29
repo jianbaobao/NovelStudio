@@ -207,6 +207,62 @@ class AI {
     throw lastErr || new Error('AI 调用失败');
   }
 
+  /** 从服务商拉取可用模型列表（OpenAI /models、Anthropic /models） */
+  async listModels(override) {
+    const p = this.active(override);
+    if (!p.baseUrl) throw new Error('未配置接口地址（Base URL）');
+    const key = p.baseUrl + '|' + p.protocol + '|' + p.apiKey;
+    const cached = this._modelsCache && this._modelsCache.get(key);
+    if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+      return { models: cached.models, count: cached.models.length, ms: 0, cached: true };
+    }
+
+    const started = Date.now();
+    const isAnthropic = p.protocol === 'anthropic';
+    const headers = isAnthropic
+      ? { 'x-api-key': p.apiKey, 'anthropic-version': '2023-06-01' }
+      : { Authorization: 'Bearer ' + p.apiKey };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    let res;
+    try {
+      res = await fetch(joinUrl(p.baseUrl, '/models'), { headers: headers, signal: ctrl.signal });
+    } catch (e) {
+      clearTimeout(timer);
+      throw new Error('连不上接口：' + (e && e.message || e));
+    }
+    clearTimeout(timer);
+    if (!res.ok) {
+      let hint = '';
+      if (res.status === 401 || res.status === 403) hint = '（Key 无效或无权读取模型列表）';
+      else if (res.status === 404) hint = '（该服务商不提供 /models，请手动填写模型名）';
+      throw new Error('HTTP ' + res.status + hint);
+    }
+    let json = null;
+    try { json = await res.json(); } catch (e) { throw new Error('返回不是 JSON'); }
+    const raw = Array.isArray(json && json.data) ? json.data
+      : Array.isArray(json && json.models) ? json.models : [];
+    const ids = [];
+    const seen = Object.create(null);
+    raw.forEach(function (m) {
+      const id = typeof m === 'string' ? m : (m && (m.id || m.name));
+      if (!id || seen[id]) return;
+      seen[id] = 1;
+      ids.push(String(id));
+    });
+    if (!ids.length) throw new Error('没有解析到模型（返回结构不兼容）');
+    const rank = function (id) {
+      const s = id.toLowerCase();
+      if (/embed|tts|whisper|rerank|moderation|vision-only/.test(s)) return 2;
+      if (/chat|instruct|deepseek|gpt|claude|qwen|glm|kimi|moonshot|llama|mistral|yi|baichuan|hunyuan/.test(s)) return 0;
+      return 1;
+    };
+    ids.sort(function (a, b) { return rank(a) - rank(b) || (a < b ? -1 : 1); });
+    this._modelsCache = this._modelsCache || new Map();
+    this._modelsCache.set(key, { at: Date.now(), models: ids });
+    return { models: ids, count: ids.length, ms: Date.now() - started, cached: false };
+  }
+
   /** 连通性测试：发一条极短请求，返回耗时与回复 */
   async test(override) {
     const p = this.active(override);

@@ -213,6 +213,7 @@ function registerIpc() {
   handle('settings:get', () => ctx.settings.get());
   handle('ai:presets', () => require('../ai/providers.js').PRESETS);
   handle('ai:test', async (p) => ctx.ai.test(p && p.provider));
+  handle('ai:models', async (p) => ctx.ai.listModels(p && p.provider));
   handle('settings:set', (patch) => { ctx.settings.patch(patch); send('settings:changed', ctx.settings.get()); return ctx.settings.get(); });
   handle('settings:reset', () => ctx.settings.reset());
 

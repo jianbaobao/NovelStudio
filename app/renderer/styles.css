@@ -743,6 +743,11 @@ select.input {
 .picker-btn .caret { width: 13px; height: 13px; opacity: .8; }
 
 /* 大纲 / 文档小列表 */
+.input-row { display: flex; gap: 8px; align-items: center; }
+.input-row .input { flex: 1; min-width: 0; }
+.input-row .btn { height: 36px; flex: 0 0 auto; }
+.field-note { font-size: 10.5px; color: #6f7a97; margin-left: 6px; font-weight: 400; }
+
 /* ---------- 自适应 ---------- */
 @media (max-width: 1240px) {
   :root { --bpw: 48%; }

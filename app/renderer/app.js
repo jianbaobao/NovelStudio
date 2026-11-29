@@ -18,6 +18,7 @@ const state = {
   providers: [],
   presets: null,
   providerId: 'deepseek',
+  fetched: null,
 };
 
 function toast(text, kind) {
@@ -520,6 +521,37 @@ async function obTestConnection() {
   }
 }
 
+async function obPullModels() {
+  const preset = (state.presets || []).find(function (p) { return p.id === ob.presetId; }) || {};
+  const btn = $('#obPull');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '拉取中…';
+  try {
+    const r = await invoke('ai:models', {
+      provider: {
+        id: 'ob', name: '引导', protocol: preset.protocol || 'openai',
+        baseUrl: $('#obBase').value.trim(), model: '', apiKey: $('#obKey').value.trim(),
+      },
+    });
+    let dl = document.getElementById('obModelList');
+    if (!dl) {
+      dl = document.createElement('datalist');
+      dl.id = 'obModelList';
+      document.body.appendChild(dl);
+    }
+    dl.innerHTML = r.models.map(function (m) { return '<option value="' + escapeHtml(m) + '">'; }).join('');
+    $('#obModel').setAttribute('list', 'obModelList');
+    if (!$('#obModel').value) $('#obModel').value = r.models[0];
+    toast('拉取到 ' + r.count + ' 个模型，可下拉选择', 'ok');
+  } catch (e) {
+    toast('拉取失败：' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
 async function obStep1Next(useOffline) {
   if (!useOffline && ob.presetId) {
     const preset = (state.presets || []).find(function (p) { return p.id === ob.presetId; });
@@ -611,11 +643,20 @@ function renderProviders() {
   renderModelChips(cur);
 }
 
+function mergedModels(cur) {
+  const preset = (state.presets || []).find(function (p) { return p.id === (cur.preset || cur.id); });
+  const presetModels = (preset && preset.models) || [];
+  const fetched = (state.fetched && cur && state.fetched.key === cur.id) ? state.fetched.models : [];
+  const out = [];
+  fetched.concat(presetModels).forEach(function (m) { if (m && out.indexOf(m) < 0) out.push(m); });
+  return out;
+}
+
 function renderModelChips(cur) {
   const preset = (state.presets || []).find(function (p) { return p.id === (cur.preset || cur.id); });
   const box = $('#aiModelChips');
   const dl = $('#aiModelList');
-  const models = (preset && preset.models) || [];
+  const models = mergedModels(cur);
   if (dl) dl.innerHTML = models.map(function (m) { return '<option value="' + escapeHtml(m) + '">'; }).join('');
   if (!box) return;
   box.innerHTML = models.length
@@ -680,6 +721,35 @@ function removeProvider() {
   toast('已删除「' + (cur.name || cur.id) + '」', 'ok');
 }
 
+/** 从服务商拉取可用模型（silent=true 时不打扰用户，只在后台刷新 chips） */
+async function pullModels(silent) {
+  const cur = currentProvider();
+  if (!cur) return;
+  patchCurrentProvider();
+  if (!cur.baseUrl) { if (!silent) toast('先填 Base URL', 'err'); return; }
+  const btn = $('#btnAiModels');
+  const note = $('#aiModelCount');
+  const old = btn ? btn.textContent : '';
+  if (btn && !silent) { btn.disabled = true; btn.textContent = '拉取中…'; }
+  try {
+    const r = await invoke('ai:models', { provider: cur });
+    state.fetched = { key: cur.id, models: r.models || [] };
+    renderModelChips(cur);
+    if (note) note.textContent = '已拉取 ' + r.count + ' 个' + (r.cached ? '（缓存）' : '');
+    if (!silent) toast('拉取到 ' + r.count + ' 个模型，点下面标签即可选', 'ok');
+    // 当前模型不在列表里就自动选第一个
+    if (!cur.model && state.fetched.models.length) {
+      cur.model = state.fetched.models[0];
+      $('#aiModel').value = cur.model;
+    }
+  } catch (e) {
+    if (note) note.textContent = '';
+    if (!silent) toast('拉取失败：' + e.message, 'err');
+  } finally {
+    if (btn && !silent) { btn.disabled = false; btn.textContent = old || '拉取'; }
+  }
+}
+
 async function testProvider() {
   const cur = currentProvider();
   if (!cur) return;
@@ -691,6 +761,7 @@ async function testProvider() {
     const r = await invoke('ai:test', { provider: cur });
     out.className = 'hint ok';
     out.textContent = '✓ ' + (r.provider || cur.name) + ' · ' + r.model + ' · ' + r.ms + 'ms · 回复「' + r.reply + '」';
+    pullModels(true);
   } catch (e) {
     out.className = 'hint err';
     out.textContent = '✗ ' + e.message;
@@ -934,6 +1005,7 @@ function bind() {
     $('#obOffline').onclick = function () { obStep1Next(true); };
     $('#obNext1').onclick = function () { obStep1Next(false); };
     $('#obTest').onclick = obTestConnection;
+    $('#obPull').onclick = obPullModels;
     $('#obBack2').onclick = function () { ob.step = 1; renderObStep(); };
     $('#obNext2').onclick = obStep2Next;
     $('#obRunSandbox').onclick = obRunSandbox;
@@ -950,10 +1022,19 @@ function bind() {
   const proto = $('#aiProtocol');
   if (proto) proto.addEventListener('change', patchCurrentProvider);
   const psel = $('#aiProviderSelect');
-  if (psel) psel.onchange = function () { state.providerId = psel.value; renderProviders(); updateEngineBadge(); };
+  if (psel) psel.onchange = function () {
+    state.providerId = psel.value;
+    renderProviders();
+    updateEngineBadge();
+    // 切到有 Key 的服务商时自动拉一次模型（静默）
+    const cur = currentProvider();
+    if (cur && cur.apiKey && cur.baseUrl) pullModels(true);
+  };
   $('#btnAiAdd').onclick = addProvider;
   $('#btnAiRemove').onclick = removeProvider;
   $('#btnAiTest').onclick = testProvider;
+  const btnModels = $('#btnAiModels');
+  if (btnModels) btnModels.onclick = function () { pullModels(false); };
 
   $$('.site-tab').forEach(t => t.onclick = () => {
     state.siteKey = t.dataset.site;

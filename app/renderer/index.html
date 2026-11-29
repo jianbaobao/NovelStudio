@@ -254,7 +254,14 @@
             </div>
             <div class="grid-2">
               <div class="field"><label>接口地址 Base URL</label><input class="input" id="aiBase" placeholder="https://api.deepseek.com/v1"></div>
-              <div class="field"><label>模型</label><input class="input" id="aiModel" list="aiModelList" placeholder="deepseek-chat"><datalist id="aiModelList"></datalist></div>
+              <div class="field">
+                <label>模型 <span class="field-note" id="aiModelCount"></span></label>
+                <div class="input-row">
+                  <input class="input" id="aiModel" list="aiModelList" placeholder="deepseek-chat">
+                  <button class="btn ghost small" id="btnAiModels" title="从服务商拉取可用模型列表">拉取</button>
+                </div>
+                <datalist id="aiModelList"></datalist>
+              </div>
             </div>
             <div class="field"><label>API Key</label><input class="input" id="aiKey" type="password" placeholder="sk-..."></div>
             <div class="model-chips" id="aiModelChips"></div>
@@ -365,7 +372,13 @@
       <div class="ob-fields" id="obFields" hidden>
         <div class="grid-2">
           <div class="field"><label>Base URL</label><input class="input" id="obBase"></div>
-          <div class="field"><label>模型</label><input class="input" id="obModel"></div>
+          <div class="field">
+            <label>模型</label>
+            <div class="input-row">
+              <input class="input" id="obModel">
+              <button class="btn ghost small" id="obPull">拉取</button>
+            </div>
+          </div>
         </div>
         <div class="field"><label>API Key</label><input class="input" id="obKey" type="password" placeholder="sk-..."></div>
         <div class="row-actions">

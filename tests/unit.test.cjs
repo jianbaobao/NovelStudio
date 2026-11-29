@@ -1571,6 +1571,95 @@ it('removeRoot()：移除挂载点同时清掉它的文件', function () {
 });
 
 
+suite('ai/llm.js · 模型列表拉取');
+
+function withFetch(fake, fn) {
+  const orig = global.fetch;
+  global.fetch = fake;
+  return Promise.resolve().then(fn).finally(function () { global.fetch = orig; });
+}
+
+it('listModels()：解析 OpenAI /models，chat 模型排在 embedding 前', function () {
+  const ctx = makeAI('llm-models-a', {
+    provider: 'x',
+    providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }],
+  });
+  return withFetch(function () {
+    return { ok: true, json: function () { return { data: [{ id: 'text-embedding-3' }, { id: 'gpt-4o-mini' }, 'gpt-4o' ] }; } };
+  }, async function () {
+    const r = await ctx.ai.listModels();
+    assert.equal(r.count, 3, '3 个模型');
+    assert.equal(r.models[0], 'gpt-4o', 'chat 模型排第一');
+    assert.equal(r.models[r.models.length - 1], 'text-embedding-3', 'embedding 排最后');
+  });
+});
+
+it('listModels()：Anthropic 走 /models 并带版本头', function () {
+  const ctx = makeAI('llm-models-b', {
+    provider: 'a',
+    providers: [{ id: 'a', name: 'Claude', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant', model: 'claude' }],
+  });
+  let seen = null;
+  return withFetch(function (url, opts) {
+    seen = { url: url, headers: opts.headers };
+    return { ok: true, json: function () { return { data: [{ id: 'claude-sonnet-4-20250514' }, { id: 'claude-3-5-haiku-20241022' }] }; } };
+  }, async function () {
+    const r = await ctx.ai.listModels();
+    assert.equal(r.count, 2, '2 个模型');
+    assert.includes(seen.url, '/v1/models', '请求地址');
+    assert.equal(seen.headers['x-api-key'], 'sk-ant', 'x-api-key');
+    assert.ok(seen.headers['anthropic-version'], '带 anthropic-version');
+  });
+});
+
+it('listModels()：401 给出可读错误', function () {
+  const ctx = makeAI('llm-models-c', {
+    provider: 'x',
+    providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'bad', model: 'm' }],
+  });
+  return withFetch(function () {
+    return { ok: false, status: 401 };
+  }, async function () {
+    let err = null;
+    try { await ctx.ai.listModels(); } catch (e) { err = e; }
+    assert.ok(err, '应该抛错');
+    assert.includes(err.message, '401', '错误码');
+    assert.includes(err.message, 'Key', '提示 Key 无效');
+  });
+});
+
+it('listModels()：5 分钟内命中缓存，不再发请求', function () {
+  const ctx = makeAI('llm-models-d', {
+    provider: 'x',
+    providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }],
+  });
+  let calls = 0;
+  return withFetch(function () {
+    calls++;
+    return { ok: true, json: function () { return { data: [{ id: 'gpt-4o' }] }; } };
+  }, async function () {
+    await ctx.ai.listModels();
+    const second = await ctx.ai.listModels();
+    assert.equal(calls, 1, '只请求一次');
+    assert.equal(second.cached, true, '第二次标记为缓存');
+  });
+});
+
+it('listModels()：结构不认识时报错而不是静默返回空', function () {
+  const ctx = makeAI('llm-models-e', {
+    provider: 'x',
+    providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }],
+  });
+  return withFetch(function () {
+    return { ok: true, json: function () { return { hello: 'world' }; } };
+  }, async function () {
+    let err = null;
+    try { await ctx.ai.listModels(); } catch (e) { err = e; }
+    assert.ok(err, '应该抛错');
+  });
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
