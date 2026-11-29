@@ -4,6 +4,17 @@
 
 墨引是一个跑在 Windows 本机的 Electron 桌面应用。它把「AI 生成设定/大纲/正文」「训练素材库（风格参考）」「内置浏览器 + 真人打字仿真」「自动切章并上架」串成一条流水线，默认连本地沙盒站点演练，确认没问题后再接入真实平台。
 
+## 下载安装包
+
+不想装 Node 环境的话，直接下现成的 Windows 包：
+
+| 版本 | 文件 | 说明 |
+| --- | --- | --- |
+| **v1.1.2（最新）** | [Moyin-NovelStudio-Setup-1.1.2-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.1.2/Moyin-NovelStudio-Setup-1.1.2-x64.exe) | 安装版（78 MB）：选目录、建快捷方式、可卸载 |
+|  | [Moyin-NovelStudio-Portable-1.1.2.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.1.2/Moyin-NovelStudio-Portable-1.1.2.exe) | 便携版（78 MB）：单文件免安装，首次启动自解压约 30 秒 |
+
+全部版本见 [Releases](https://github.com/jianbaobao/NovelStudio/releases)。应用未做代码签名，Windows 可能提示「未知发布者」，选择「仍要运行」即可。
+
 ---
 
 ## 定位
