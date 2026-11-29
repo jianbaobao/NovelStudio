@@ -193,6 +193,32 @@ async function runPicker(opts) {
     await js("(function(){ var s=document.getElementById('chapterSearch'); if(s){ s.value=''; s.dispatchEvent(new Event('input',{bubbles:true})); } return true; })()");
   } catch (e) { check('shot:chapters', false, e.message); }
 
+  // 4.4b) 创作台视图截图（用来核对视觉规范）
+  try {
+    await js("(function(){ var b=document.querySelector('[data-view=studio]'); if(b) b.click(); return true; })()");
+    await sleep(700);
+    const imgStudio = await opts.mainWindow.webContents.capturePage();
+    const fStudio = path.join(SHOT_DIR, 'ui-studio.png');
+    fs.writeFileSync(fStudio, imgStudio.toPNG());
+    check('shot:studio', fs.statSync(fStudio).size > 20000, { file: fStudio, bytes: fs.statSync(fStudio).size });
+  } catch (e) { check('shot:studio', false, e.message); }
+
+  // 4.4c) 训练数据库窗口截图
+  try {
+    await js("window.api.invoke('db:openWindow')");
+    await sleep(2600);
+    const { BrowserWindow } = require('electron');
+    const dbWin = BrowserWindow.getAllWindows().find((w) => w !== opts.mainWindow && /数据库/.test(w.getTitle()));
+    if (dbWin) {
+      const imgDb = await dbWin.webContents.capturePage();
+      const fDb = path.join(SHOT_DIR, 'db-ui.png');
+      fs.writeFileSync(fDb, imgDb.toPNG());
+      check('shot:db', fs.statSync(fDb).size > 20000, { file: fDb, bytes: fs.statSync(fDb).size });
+    } else {
+      check('shot:db', false, '没找到训练数据库窗口');
+    }
+  } catch (e) { check('shot:db', false, e.message); }
+
   // 4.5) 导出全书
   try {
     const exp = await js("window.api.invoke('project:export',{id:" + JSON.stringify(pid) + "})");

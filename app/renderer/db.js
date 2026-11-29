@@ -72,7 +72,7 @@ function renderKbRoots() {
   if (!box) return;
   const roots = state.kb.roots || [];
   if (!roots.length) {
-    box.innerHTML = '<div class="muted" style="font-size:11px;line-height:1.7">还没有挂载目录。点「挂载目录」选择知识库根目录（只读索引，不会修改原文件）。</div>';
+    box.innerHTML = '<div class="muted" style="font-size:11px;line-height:1.75">未挂载。点「挂载目录」选一个知识库根目录，只读索引，不改动原文件。</div>';
     return;
   }
   box.innerHTML = roots.map(function (r) {
