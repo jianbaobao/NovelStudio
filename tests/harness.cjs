@@ -270,7 +270,8 @@ async function runE2E(opts) {
     await setValue('#platform', 'mock');
     let checked = await js('(function(){ var el = document.getElementById("autoPublish"); return el ? !!el.checked : null; })()');
     if (!checked) {
-      try { await click('.switches .switch .track', '自动上架开关'); } catch (e) { notes.push('点击开关失败，回退到 JS click：' + e.message); }
+      // 只点「自动上架」那个开关的滑轨，别误点到相邻的开关
+    try { await click('#autoPublish + .track', '自动上架开关'); } catch (e) { notes.push('点击开关失败，回退到 JS click：' + e.message); }
       await sleep(120);
       checked = await js('(function(){ var el = document.getElementById("autoPublish"); return el ? !!el.checked : null; })()');
       if (!checked) { await js('document.getElementById("autoPublish").click()'); notes.push('自动上架开关用 JS click 兜底'); }

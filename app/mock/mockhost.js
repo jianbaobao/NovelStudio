@@ -181,14 +181,18 @@ class MockHost {
     }).join('') || '<div class="muted">暂无作品，请先创建。</div>';
     return [
       '<div class="top"><div class="brand"><span class="dot"></span>墨引 · 沙盒作家助手</div><span class="muted">已登录</span></div>',
-      '<div class="wrap"><div class="card"><h2>新建作品</h2>',
+      // 和真实站点一致：默认只看到作品列表，点「创建作品」才展开表单
+      '<div class="wrap"><div class="card"><h2 style="display:flex;align-items:center;justify-content:space-between">我的作品' +
+        '<button id="newBookEntry" style="width:auto;padding:6px 14px;font-size:13px">创建作品</button></h2>' +
+        '<div class="list" id="bookList">' + books + '</div></div>',
+      '<div class="card" id="createPanel" style="display:none"><h2>新建作品</h2>',
       '<label>作品名称</label><input id="bookName" placeholder="请输入作品名称">',
       '<label>作品简介</label><textarea id="synopsis" rows="3" placeholder="请输入作品简介"></textarea>',
       '<label>主角</label><input id="protagonist" placeholder="请输入主角">',
       '<label>标签</label><input id="tags" placeholder="请输入标签，用逗号分隔">',
       '<div style="margin-top:16px"><button id="createBook">创建作品</button></div></div>',
-      '<div class="card"><h2>我的作品</h2><div class="list" id="bookList">' + books + '</div></div>',
       '<script>',
+      'document.getElementById("newBookEntry").onclick=function(){ document.getElementById("createPanel").style.display="block"; };',
       'document.getElementById("createBook").onclick=async function(){',
       ' var b={title:document.getElementById("bookName").value,synopsis:document.getElementById("synopsis").value,protagonist:document.getElementById("protagonist").value,tags:document.getElementById("tags").value};',
       ' if(!b.title){alert("请填写作品名称");return;}',

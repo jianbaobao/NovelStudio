@@ -161,6 +161,44 @@ async function clickButton(cdp, kind, cfgSel, timeout) {
   return info;
 }
 
+/**
+ * 按可见文字点击：很多站的「创建作品」是 div/span 写的假按钮，
+ * 且没有稳定 id，这里按文案找最内层可点元素并点击。
+ * @param {string[]} patterns 文案关键词（正则片段）
+ * @returns {Promise<string>} 命中的文字（没找到返回空串）
+ */
+async function clickByText(cdp, patterns, opts) {
+  opts = opts || {};
+  const script = [
+    '(function(pats, maxLen){',
+    '  var re = new RegExp("(" + pats.join("|") + ")");',
+    '  var nodes = document.querySelectorAll("button,a,[role=button],[class*=btn],[class*=create],[class*=add],li,span,div");',
+    '  for (var i = 0; i < nodes.length; i++) {',
+    '    var el = nodes[i];',
+    '    var t = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();',
+    '    if (!t || t.length > maxLen) continue;',
+    '    if (!re.test(t)) continue;',
+    '    var r = el.getBoundingClientRect();',
+    '    if (r.width < 8 || r.height < 8) continue;',
+    '    var st = getComputedStyle(el);',
+    '    if (st.visibility === "hidden" || st.display === "none" || Number(st.opacity) === 0) continue;',
+    '    var child = null;',
+    '    for (var k = 0; k < el.children.length; k++) {',
+    '      var c = el.children[k];',
+    '      var ct = (c.innerText || c.textContent || "").replace(/\\s+/g, " ").trim();',
+    '      if (ct && ct.length <= maxLen && re.test(ct)) { child = c; break; }',
+    '    }',
+    '    if (child) continue;',
+    '    try { el.scrollIntoView({ block: "center" }); } catch (e) {}',
+    '    el.click();',
+    '    return t;',
+    '  }',
+    '  return "";',
+    '})(' + JSON.stringify(patterns || []) + ', ' + (opts.maxLen || 24) + ')',
+  ].join(String.fromCharCode(10));
+  return cdp.eval(script).catch(function () { return ''; });
+}
+
 async function textOf(cdp, sel) {
   return cdp.eval('(function(){ var e=document.querySelector(' + JSON.stringify(sel) + '); return e ? (e.innerText||e.textContent||"") : ""; })()');
 }
@@ -171,4 +209,4 @@ async function waitText(cdp, needle, timeout) {
   return cdp.waitFor(expr, timeout || 15000, 300);
 }
 
-module.exports = { locate, waitLocate, clickLocated, typeInto, clickButton, textOf, waitText, PAGE_FIND, findExpr };
+module.exports = { locate, waitLocate, clickLocated, typeInto, clickButton, clickByText, textOf, waitText, PAGE_FIND, findExpr };

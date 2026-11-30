@@ -1,6 +1,6 @@
 'use strict';
 const { sleep, truncate } = require('../util/core.js');
-const { locate, waitLocate, clickLocated, typeInto, clickButton, waitText } = require('../browser/pagectl.js');
+const { locate, waitLocate, clickLocated, typeInto, clickButton, waitText, clickByText } = require('../browser/pagectl.js');
 
 class SiteDriver {
   constructor(opts) {
@@ -103,26 +103,49 @@ class SiteDriver {
     this.emit({ type: 'phase', phase: 'book', text: '打开作者后台，准备新建作品…' });
     await this.go(url);
 
-    const entry = await clickButton(this.cdp, 'newBook', this.sel('newBook'), 3000).catch(() => false);
-    if (entry) {
-      this.emit({ type: 'meta', text: '已点击「新建作品」' });
-      await sleep(900);
-    } else {
-      this.emit({ type: 'warn', text: '没找到「新建作品」入口，若当前页已有表单则直接填写' });
+    // 1) 已经有表单（部分站点把新建表单直接放在工作台上）就直接填
+    let formOk = await locate(this.cdp, 'bookName', this.sel('bookName')).catch(() => null);
+
+    // 2) 没有表单：先试录制好的入口选择器，再按文案兜底找「创建作品 / 新建作品 / 开始创作」
+    if (!formOk || !formOk.ok) {
+      const bySel = await clickButton(this.cdp, 'newBook', this.sel('newBook'), 3000).catch(() => false);
+      let clickedText = '';
+      if (!bySel) {
+        clickedText = await clickByText(this.cdp, ['创建作品', '新建作品', '创建新作品', '新建小说', '创建书籍', '开始创作', '写新书', '发布新书']);
+      }
+      if (bySel || clickedText) {
+        this.emit({ type: 'meta', text: '已点击「' + (clickedText || '新建作品入口') + '」' });
+        await sleep(1200);
+      }
     }
 
-    const formOk = await waitLocate(this.cdp, 'bookName', this.sel('bookName'), 12000).catch(() => null);
-    if (!formOk) throw new Error('新建作品表单没有出现，请在设置里录制「书名」输入框');
+    // 3) 等表单出现；若是「先选类型」的向导（小说 / 短故事），点一下「小说」再等
+    formOk = await waitLocate(this.cdp, 'bookName', this.sel('bookName'), 9000).catch(() => null);
+    if (!formOk || !formOk.ok) {
+      const picked = await clickByText(this.cdp, ['^小说$', '^长篇小说$', '^写小说$'], { maxLen: 8 });
+      if (picked) {
+        this.emit({ type: 'meta', text: '已选择作品类型：' + picked });
+        await sleep(1000);
+        formOk = await waitLocate(this.cdp, 'bookName', this.sel('bookName'), 12000).catch(() => null);
+      }
+    }
+    if (!formOk || !formOk.ok) {
+      this.emit({ type: 'warn', text: '没找到新建作品的表单。请确认作者后台已登录，或在设置里录制「新建作品入口 / 书名」' });
+      throw new Error('新建作品表单没有出现（已尝试按文案点击「创建作品/新建作品/开始创作」）');
+    }
 
     const filled = await this.fillBookMeta(meta, this.emit, { submit: false });
     if (!filled) throw new Error('作品信息一个字段都没填上');
     await sleep(400);
 
-    const ok = await clickButton(this.cdp, 'createSubmit', this.sel('createSubmit'), 6000).catch(() => false);
+    let ok = await clickButton(this.cdp, 'createSubmit', this.sel('createSubmit'), 5000).catch(() => false);
+    if (!ok) ok = await clickButton(this.cdp, 'submitBook', this.sel('submitBook'), 2500).catch(() => false);
     if (!ok) {
-      const ok2 = await clickButton(this.cdp, 'submitBook', this.sel('submitBook'), 3000).catch(() => false);
-      if (!ok2) throw new Error('没找到「创建作品」按钮，请在设置里录制它');
+      const t = await clickByText(this.cdp, ['^创建作品$', '^确认创建$', '^立即创建$', '^创建$', '^下一步$', '^确定$'], { maxLen: 10 });
+      ok = !!t;
+      if (t) this.emit({ type: 'meta', text: '已点击「' + t + '」' });
     }
+    if (!ok) throw new Error('没找到「创建作品」按钮，请在设置里录制它');
     this.emit({ type: 'meta', text: '已提交新建作品' });
 
     // 等跳到作品页（路由里出现 /book/）或页面上出现书名

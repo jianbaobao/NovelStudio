@@ -2059,6 +2059,30 @@ it('400 且带 stream_options 时自动去掉后重试', async function () {
 });
 
 
+suite('browser/pagectl.js · 按文字点击');
+
+const PCTL = req('browser/pagectl.js');
+
+it('clickByText()：导出了函数，且生成的脚本语法有效', async function () {
+  assert.equal(typeof PCTL.clickByText, 'function', '导出了 clickByText');
+  let captured = '';
+  const fakeCdp = { eval: function (s) { captured = s; return Promise.resolve('创建作品'); } };
+  const hit = await PCTL.clickByText(fakeCdp, ['创建作品', '新建作品']);
+  assert.equal(hit, '创建作品', '返回命中的文字');
+  assert.ok(captured.length > 200, '生成了脚本');
+  // 语法有效性：能被 Function 解析
+  const fn = new Function('return ' + captured);
+  assert.ok(typeof fn === 'function', '脚本可解析');
+  assert.includes(captured, 'scrollIntoView', '会先把元素滚进视口再点');
+});
+
+it('clickByText()：cdp 抛错时返回空串而不是崩溃', async function () {
+  const fakeCdp = { eval: function () { return Promise.reject(new Error('boom')); } };
+  const hit = await PCTL.clickByText(fakeCdp, ['创建作品']);
+  assert.equal(hit, '', '失败时返回空串');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
