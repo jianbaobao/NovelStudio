@@ -79,7 +79,29 @@ function bootstrap() {
     getDriver: getDriver,
   };
   const runner = new JobRunner(deps);
-  runner.on('update', (j) => send('job:update', j));
+  // 写作时事件很密（增量 + 用量 ≈ 15 次/秒），全量广播会把渲染进程拖慢：
+  // 进度类消息按 120ms 节流，状态切换（开始/结束/失败）立即发。
+  let lastJobPush = 0;
+  let pendingJob = null;
+  let pushTimer = null;
+  const pushJob = (j) => {
+    const terminal = j && j.status && j.status !== 'running';
+    const now = Date.now();
+    pendingJob = j;
+    if (terminal || now - lastJobPush > 120) {
+      lastJobPush = now;
+      if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
+      pendingJob = null;
+      send('job:update', j);
+    } else if (!pushTimer) {
+      pushTimer = setTimeout(function () {
+        pushTimer = null;
+        lastJobPush = Date.now();
+        if (pendingJob) { send('job:update', pendingJob); pendingJob = null; }
+      }, 120);
+    }
+  };
+  runner.on('update', pushJob);
   runner.on('job:event', (e) => send('job:event', e));
   deps.runner = runner;
   mockHost = new MockHost(logger);
@@ -264,6 +286,7 @@ function registerIpc() {
   handle('job:create', (spec) => { const j = ctx.runner.create(spec); ctx.settings.patch({ ui: { lastProjectId: spec.projectId } }); return ctx.runner.serialize(j); });
   handle('job:list', () => ctx.runner.list());
   handle('job:cancel', (id) => ctx.runner.cancel(id));
+  handle('job:forceStop', (id) => ctx.runner.forceCancel(id));
 
   handle('browser:open', async (p) => {
     const site = p.site || 'browse';

@@ -1920,6 +1920,68 @@ it('AI.chat 结束时会记录 lastUsage（估算模式）', async function () {
 });
 
 
+suite('jobs/runner.js · 停止任务');
+
+function makeRunner(label, writerImpl) {
+  const { JobRunner } = req('jobs/runner.js');
+  const events = [];
+  const project = { id: 'p1', meta: { title: 't' }, outline: [{ index: 1, title: '第1章' }], chapters: [], run: { chaptersPerRun: 1 } };
+  const deps = {
+    logger: null,
+    settings: { get: function (k, d) { return d; } },
+    projects: {
+      get: function () { return project; },
+      nextChapterIndex: function () { return 1; },
+      context: function () { return { meta: project.meta, outline: [] }; },
+      upsertChapter: function () {},
+    },
+    training: null,
+    ai: { mode: 'offline', lastUsage: null },
+    writer: writerImpl,
+    publisher: null,
+    getDriver: async function () { throw new Error('no driver'); },
+  };
+  const runner = new JobRunner(deps);
+  runner.on('update', function (j) { events.push(j); });
+  return { runner: runner, events: events };
+}
+
+it('cancel()：立刻 abort 信号，writer 能感知并退出', async function () {
+  let seenSignal = null;
+  const { runner } = makeRunner('cancel-a', {
+    writeChapters: function (projectId, opts) {
+      seenSignal = opts.signal;
+      return new Promise(function (resolve, reject) {
+        opts.signal.addEventListener('abort', function () { reject(new Error('任务已取消')); });
+      });
+    },
+  });
+  const job = runner.create({ type: 'write', projectId: 'p1', chaptersPerRun: 1 });
+  for (let i = 0; i < 40 && !seenSignal; i++) await sleep(25);
+  assert.ok(seenSignal, 'writer 收到了 signal');
+  assert.equal(seenSignal.aborted, false, '取消前未中断');
+  runner.cancel(job.id);
+  assert.equal(seenSignal.aborted, true, 'cancel 立刻 abort');
+  for (let i = 0; i < 40; i++) { await sleep(25); if (runner.get(job.id).status === 'cancelled') break; }
+  const fresh = runner.get(job.id);
+  assert.equal(fresh.status, 'cancelled', '任务状态为已取消');
+  assert.equal(fresh.error, null, '取消不算失败');
+});
+
+it('forceCancel()：卡死时强制结束并释放队列', async function () {
+  const { runner } = makeRunner('cancel-b', {
+    writeChapters: function () { return new Promise(function () {}); },  // 永不返回
+  });
+  const job = runner.create({ type: 'write', projectId: 'p1', chaptersPerRun: 1 });
+  await sleep(60);
+  assert.equal(runner.current, job.id, '正在运行');
+  runner.forceCancel(job.id);
+  assert.equal(runner.get(job.id).status, 'cancelled', '状态改为已取消');
+  assert.equal(runner.current, null, '运行位已释放');
+  assert.equal(runner.running, false, '不再占用队列');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

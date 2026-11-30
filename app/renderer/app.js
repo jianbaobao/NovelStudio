@@ -317,7 +317,10 @@ function onJobUpdate(job) {
   $('#jobStage').textContent = job.stage || '空闲';
   $('#jobHint').textContent = job.status === 'running' ? '进行中' : (job.status === 'done' ? '已完成' : (job.status === 'failed' ? '失败' : '等待'));
   if (job.status !== 'running') {
-    $('#btnStop').disabled = true;
+    const stopBtn = $('#btnStop');
+    stopBtn.disabled = true;
+    stopBtn.dataset.force = '0';
+    stopBtn.innerHTML = '<svg viewBox="0 0 24 24"><use href="#i-pause"/></svg>停止';
     $('#statusDot').classList.remove('busy');
     $('#jobEta').textContent = '';
   }
@@ -1187,8 +1190,30 @@ function bind() {
   $('#btnPlan').onclick = () => startJob(jobPayload('plan', { outlineCount: 12 }));
   $('#btnWriteOnly').onclick = () => startJob(jobPayload('write'));
   $('#btnAutopilot').onclick = () => { setBrowserOpen(true); startJob(jobPayload('autopilot')); };
+  let stopTimer = null;
   $('#btnStop').onclick = async () => {
-    if (state.jobId) { await invoke('job:cancel', state.jobId); toast('已请求停止'); }
+    const btn = $('#btnStop');
+    if (!state.jobId) return;
+    if (btn.dataset.force === '1') {
+      await invoke('job:forceStop', state.jobId);
+      btn.dataset.force = '0';
+      btn.textContent = '停止';
+      toast('已强制结束', 'ok');
+      return;
+    }
+    btn.disabled = true;
+    btn.innerHTML = '<svg viewBox="0 0 24 24"><use href="#i-pause"/></svg>正在停止…';
+    await invoke('job:cancel', state.jobId);
+    toast('已请求停止，正在中断当前输出…');
+    // 4 秒还没停下，就把按钮变成「强制结束」，让用户有兜底
+    clearTimeout(stopTimer);
+    stopTimer = setTimeout(function () {
+      if (state.job && state.job.status === 'running') {
+        btn.disabled = false;
+        btn.dataset.force = '1';
+        btn.innerHTML = '<svg viewBox="0 0 24 24"><use href="#i-pause"/></svg>强制结束';
+      }
+    }, 4000);
   };
 
   $$('.step').forEach(b => b.onclick = () => {

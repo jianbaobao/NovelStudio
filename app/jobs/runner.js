@@ -52,9 +52,29 @@ class JobRunner extends EventEmitter {
     const job = this.jobs.get(id);
     if (!job) return false;
     job.cancelRequested = true;
+    // 立刻打断正在进行的网络流 / 打字循环，而不是等这一章跑完
+    if (job._abort) { try { job._abort.abort(); } catch (e) {} }
     if (this.current === job.id) {
       job.stage = '正在停止…';
       this.emit('update', this.serialize(job));
+    }
+    return true;
+  }
+
+  /** 强制结束：等不到正常退出时用，直接把任务判为取消并释放队列 */
+  forceCancel(id) {
+    const job = this.jobs.get(id);
+    if (!job) return false;
+    job.cancelRequested = true;
+    if (job._abort) { try { job._abort.abort(); } catch (e) {} }
+    job.status = 'cancelled';
+    job.stage = '已取消（强制结束）';
+    job.finishedAt = Date.now();
+    this.emit('update', this.serialize(job));
+    if (this.current === job.id) {
+      this.running = false;
+      this.current = null;
+      setTimeout(() => this.pump(), 50);
     }
     return true;
   }
@@ -78,6 +98,7 @@ class JobRunner extends EventEmitter {
     if (!job) return this.pump();
     this.running = true;
     this.current = job.id;
+    job._abort = new AbortController();
     job.status = 'running';
     job.startedAt = Date.now();
     this.emit('update', this.serialize(job));
@@ -88,12 +109,20 @@ class JobRunner extends EventEmitter {
       job.percent = 100;
       job.stage = job.cancelRequested ? '已取消' : '已完成';
     } catch (e) {
-      job.status = 'failed';
-      job.error = e.message;
-      job.stage = '失败：' + e.message;
+      // 用户点停止导致的异常，不应显示成「失败」
+      if (job.cancelRequested || e.message === '任务已取消' || e.message === '已取消' || (e.name === 'AbortError')) {
+        job.status = 'cancelled';
+        job.stage = '已取消';
+        job.error = null;
+      } else {
+        job.status = 'failed';
+        job.error = e.message;
+        job.stage = '失败：' + e.message;
+      }
       if (this.deps.logger) this.deps.logger.error('job', e.message);
     } finally {
       job.finishedAt = Date.now();
+      job._abort = null;
       this.running = false;
       this.current = null;
       this.emit('update', this.serialize(job));
@@ -109,8 +138,9 @@ class JobRunner extends EventEmitter {
     const project = projects.get(spec.projectId);
     if (!project) throw new Error('作品不存在');
     const onEvent = (e) => this.handleEvent(job, e);
-    const abort = { aborted: false, addEventListener: () => {} };
-    const check = () => { if (job.cancelRequested) throw new Error('任务已取消'); };
+    // 真正的取消信号：点「停止」会 abort，正在跑的 HTTP 流与打字循环立刻中断
+    const signal = (job._abort && job._abort.signal) || new AbortController().signal;
+    const check = () => { if (job.cancelRequested || signal.aborted) throw new Error('任务已取消'); };
     const chaptersPerRun = spec.chaptersPerRun || project.run.chaptersPerRun || 3;
 
     if (job.type === 'plan') {
@@ -122,7 +152,7 @@ class JobRunner extends EventEmitter {
 
     if (job.type === 'write') {
       this.update(job, { stage: 'AI 创作中', percent: 2 });
-      const list = await writer.writeChapters(spec.projectId, { count: chaptersPerRun, targetWords: spec.targetWords, onEvent });
+      const list = await writer.writeChapters(spec.projectId, { count: chaptersPerRun, targetWords: spec.targetWords, onEvent, signal });
       return { chapters: list.map(c => ({ index: c.index, words: c.words })) };
     }
 
@@ -134,7 +164,7 @@ class JobRunner extends EventEmitter {
       if (spec.onlyIndex) pending = pending.filter(c => c.index === spec.onlyIndex);
       pending = pending.slice(0, spec.chaptersPerRun || 99);
       if (!pending.length) throw new Error('没有待发布的章节');
-      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: { aborted: false }, fillMeta: !!spec.fillMeta, speed: spec.typingSpeed || 1 });
+      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, fillMeta: !!spec.fillMeta, speed: spec.typingSpeed || 1 });
       return { published: res };
     }
 
@@ -153,7 +183,7 @@ class JobRunner extends EventEmitter {
       const n = Math.min(batch, total - written);
       const p0 = (written / total) * 100;
       this.update(job, { stage: 'AI 写作 ' + (written + 1) + '-' + (written + n) + ' 章', percent: p0 });
-      const list = await writer.writeChapters(spec.projectId, { count: n, targetWords: spec.targetWords, onEvent });
+      const list = await writer.writeChapters(spec.projectId, { count: n, targetWords: spec.targetWords, onEvent, signal });
       written += list.length;
       this.update(job, { percent: ((written / total) * 100) * 0.55 });
       if (spec.autoPublish) {
@@ -167,7 +197,7 @@ class JobRunner extends EventEmitter {
         if (pending.length) {
           const res = await publisher.run({
             project: fresh, chapters: pending, driver: drv, onEvent,
-            signal: { aborted: false }, fillMeta: published === 0 && spec.fillBookMeta !== false,
+            signal: signal, fillMeta: published === 0 && spec.fillBookMeta !== false,
             speed: spec.typingSpeed || 1,
           });
           published += res.filter(r => r.ok).length;

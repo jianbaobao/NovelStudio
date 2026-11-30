@@ -304,6 +304,10 @@ class AI {
         return json ? extractJson(text) : text;
       } catch (e) {
         if (timer) clearTimeout(timer);
+        // 用户点了停止：不要重试，直接把「已取消」抛给上层
+        if ((signal && signal.aborted) || (e && e.name === 'AbortError' && signal && signal.aborted)) {
+          throw new Error('已取消');
+        }
         lastErr = e;
         this.lastError = e.message;
         const retryable = !/HTTP 4\d\d/.test(e.message) || /HTTP 429/.test(e.message);
