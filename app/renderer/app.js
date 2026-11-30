@@ -20,6 +20,7 @@ const state = {
   providerId: 'deepseek',
   fetched: null,
   update: null,
+  sessionUsage: { prompt: 0, completion: 0, cacheHit: 0, cacheMiss: 0 },
 };
 
 function toast(text, kind) {
@@ -304,12 +305,45 @@ function fmtNum(n) {
   return String(Math.round(v));
 }
 
+/** 会话累计（写进 localStorage，重开程序也不清零） */
+const USAGE_KEY = 'ns.usage.session';
+function loadSessionUsage() {
+  try {
+    const raw = localStorage.getItem(USAGE_KEY);
+    const o = raw ? JSON.parse(raw) : null;
+    if (o && typeof o === 'object') return { prompt: o.prompt || 0, completion: o.completion || 0, cacheHit: o.cacheHit || 0, cacheMiss: o.cacheMiss || 0 };
+  } catch (e) {}
+  return { prompt: 0, completion: 0, cacheHit: 0, cacheMiss: 0 };
+}
+function saveSessionUsage() {
+  try { localStorage.setItem(USAGE_KEY, JSON.stringify(state.sessionUsage)); } catch (e) {}
+}
+function addSessionUsage(u) {
+  if (!u) return;
+  state.sessionUsage.prompt += u.promptTokens || 0;
+  state.sessionUsage.completion += u.completionTokens || 0;
+  state.sessionUsage.cacheHit += u.cacheHit || 0;
+  state.sessionUsage.cacheMiss += u.cacheMiss || 0;
+  saveSessionUsage();
+  renderSessionUsage();
+}
+function renderSessionUsage() {
+  const el = $('#sbUsage');
+  if (!el) return;
+  const s = state.sessionUsage || { completion: 0 };
+  el.innerHTML = '累计 <b>' + fmtNum(s.completion || 0) + '</b> tok';
+  const total = (s.cacheHit || 0) + (s.cacheMiss || 0);
+  el.title = '本次累计：输出 ' + (s.completion || 0).toLocaleString() + ' tok · 输入 ' + (s.prompt || 0).toLocaleString() + ' tok'
+    + (total ? ' · 缓存命中 ' + Math.round((s.cacheHit / total) * 100) + '%' : '');
+}
+
 /** 实时 token 面板：输出 / 速度 / 缓存命中 / 输入 */
 function renderUsage(job) {
   const strip = $('#usageStrip');
   if (!strip) return;
   const u = job && job.usage;
-  if (!u || (!u.live && !u.chapters)) { strip.hidden = true; return; }
+  const hasData = u && (u.live || u.chapters > 0 || u.liveTokens > 0);
+  if (!hasData) { strip.hidden = true; return; }
   strip.hidden = false;
   const out = u.live ? (u.liveTokens || 0) : (u.completionTokens || 0);
   const tps = u.live ? (u.liveTps || 0) : (u.tps || 0);
@@ -362,6 +396,8 @@ function onJobEvent(evt) {
     const u = e.usage;
     toast('第' + e.index + '章生成完成（' + e.words + ' 字' + (u ? ' · ' + fmtNum(u.completionTokens) + ' tok · ' + u.tps + ' tok/s' : '') + '）', 'ok');
     refreshProject();
+  } else if (e.type === 'usage:done') {
+    addSessionUsage(e.usage);
   } else if (e.type === 'typing') {
     $('#jobEta').textContent = '第' + e.index + '章 ' + e.percent.toFixed(0) + '% · 预计剩余 ' + Math.max(1, Math.round(e.etaMs / 1000)) + 's';
   } else if (e.type === 'need-login') {
@@ -1386,6 +1422,9 @@ async function boot() {
   switchView(state.settings.ui.lastView || 'studio');
   setBrowserOpen(!!state.settings.ui.browserOpen);
   $('#sbMock').textContent = state.init.mockUrl ? ('沙盒 ' + state.init.mockUrl) : '沙盒未启动';
+
+  state.sessionUsage = loadSessionUsage();
+  renderSessionUsage();
 
   const needOnboard = state.settings.ui.onboarded !== true && state.projects.length === 0;
   if (needOnboard) showOnboard();

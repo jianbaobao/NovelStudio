@@ -427,6 +427,8 @@ class AI {
     if (this.mode === 'offline') {
       const book = offline.makeBook({ direction: p.direction || '', count: p.count || 12 });
       book.engine = 'offline';
+      this.lastUsage = { promptTokens: 0, completionTokens: approxTokens(JSON.stringify(book)), cacheHit: 0, cacheMiss: 0, totalTokens: 0, estimated: true, source: 'offline', ms: 1, tps: 0, cacheHitRate: 0 };
+      if (p.onProgress) p.onProgress({ tokens: this.lastUsage.completionTokens, tps: 0, usage: this.lastUsage, done: true });
       return book;
     }
     const out = await this.chat({
@@ -434,6 +436,7 @@ class AI {
       user: prompts.planPrompt({ direction: p.direction, count: p.count || 12, platform: p.platform || '番茄小说', hot: p.hot }),
       json: true,
       temperature: 1.1,
+      onProgress: p.onProgress,
     });
     out.engine = 'api';
     if (!Array.isArray(out.outline) || !out.outline.length) throw new Error('大纲为空');

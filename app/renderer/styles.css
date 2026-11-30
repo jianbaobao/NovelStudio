@@ -782,6 +782,12 @@ select.input {
 .field-note { font-size: 10.5px; color: #6f7a97; margin-left: 6px; font-weight: 400; }
 
 /* ---------- 内置 OTA 升级 ---------- */
+.sb-usage {
+  font-variant-numeric: tabular-nums; color: #8d97b2; font-size: 11.5px;
+  padding: 0 2px; letter-spacing: .2px;
+}
+.sb-usage b { color: #c9bfff; font-weight: 600; }
+.sb-usage.live b { color: #7cf0c4; }
 .sb-ver {
   background: transparent; border: 1px solid transparent; color: #79839e;
   font-family: inherit; font-size: 11.5px; padding: 2px 8px; border-radius: 7px; cursor: pointer;

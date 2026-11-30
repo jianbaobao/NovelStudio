@@ -19,7 +19,14 @@ class Writer {
     if (!project) throw new Error('作品不存在');
     const dir = direction !== undefined ? direction : project.direction;
     this.emit(onEvent, { type: 'phase', phase: 'plan', text: '正在推演题材、书名与开篇结构…' });
-    const plan = await this.ai.plan({ direction: dir, count: Math.max(chapters, 8), platform: project.run.platform === 'qimao' ? '七猫中文网' : '番茄小说' });
+    const plan = await this.ai.plan({
+      direction: dir,
+      count: Math.max(chapters, 8),
+      platform: project.run.platform === 'qimao' ? '七猫中文网' : '番茄小说',
+      // 设定阶段也上报实时用量，主界面才有东西可显示
+      onProgress: (u) => { this.emit(onEvent, Object.assign({ type: 'usage' }, u)); },
+    });
+    if (this.ai.lastUsage) this.emit(onEvent, { type: 'usage:done', usage: this.ai.lastUsage });
     const meta = {
       title: plan.title || project.meta.title || project.name,
       genre: plan.genre || '都市异能',
