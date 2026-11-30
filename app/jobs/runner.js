@@ -41,7 +41,7 @@ class JobRunner extends EventEmitter {
       id: job.id, type: job.type, projectId: job.projectId, status: job.status,
       percent: job.percent, stage: job.stage, detail: job.detail,
       startedAt: job.startedAt, finishedAt: job.finishedAt,
-      logs: job.logs.slice(-120), error: job.error, result: job.result,
+      logs: job.logs.slice(-120), error: job.error, result: job.result, usage: job.usage || null,
     };
   }
 
@@ -185,6 +185,26 @@ class JobRunner extends EventEmitter {
       this.emit('update', this.serialize({ ...job }));
     } else if (e.type === 'chapter:delta') {
       job.detail = '第' + e.index + '章 ' + e.chars + ' 字';
+    } else if (e.type === 'usage') {
+      // 实时 token 统计（约 5 次/秒）：只更新当前章的实时值，累计在 usage:done 里做
+      job.usage = job.usage || { promptTokens: 0, completionTokens: 0, cacheHit: 0, cacheMiss: 0, chapters: 0, ms: 0 };
+      job.usage.liveTokens = e.tokens || 0;
+      job.usage.liveTps = e.tps || 0;
+      job.usage.liveChars = e.chars || 0;
+      job.usage.live = true;
+    } else if (e.type === 'usage:done') {
+      const u = e.usage || {};
+      const acc = job.usage || { promptTokens: 0, completionTokens: 0, cacheHit: 0, cacheMiss: 0, chapters: 0, ms: 0 };
+      acc.promptTokens = (acc.promptTokens || 0) + (u.promptTokens || 0);
+      acc.completionTokens = (acc.completionTokens || 0) + (u.completionTokens || 0);
+      acc.cacheHit = (acc.cacheHit || 0) + (u.cacheHit || 0);
+      acc.cacheMiss = (acc.cacheMiss || 0) + (u.cacheMiss || 0);
+      acc.ms = (acc.ms || 0) + (u.ms || 0);
+      acc.tps = u.tps || acc.tps || 0;
+      acc.chapters = (acc.chapters || 0) + 1;
+      acc.live = false;
+      acc.source = u.source || 'estimate';
+      job.usage = acc;
     } else if (e.type === 'chapter:done') {
       job.detail = '第' + e.index + '章完成（' + e.words + ' 字）';
     } else if (e.type === 'typing') {

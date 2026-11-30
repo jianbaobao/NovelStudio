@@ -279,10 +279,40 @@ async function startJob(spec) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+function fmtNum(n) {
+  const v = Number(n) || 0;
+  if (v >= 1000000) return (v / 1000000).toFixed(2) + 'M';
+  if (v >= 10000) return (v / 1000).toFixed(1) + 'k';
+  return String(Math.round(v));
+}
+
+/** 实时 token 面板：输出 / 速度 / 缓存命中 / 输入 */
+function renderUsage(job) {
+  const strip = $('#usageStrip');
+  if (!strip) return;
+  const u = job && job.usage;
+  if (!u || (!u.live && !u.chapters)) { strip.hidden = true; return; }
+  strip.hidden = false;
+  const out = u.live ? (u.liveTokens || 0) : (u.completionTokens || 0);
+  const tps = u.live ? (u.liveTps || 0) : (u.tps || 0);
+  const total = (u.cacheHit || 0) + (u.cacheMiss || 0);
+  const hitPct = total > 0 ? Math.round((u.cacheHit / total) * 1000) / 10 : null;
+  const offline = u.source === 'offline';
+  $('#usOut').textContent = fmtNum(out);
+  // 离线引擎是本地即时生成，tok/s 没有参考价值，显示「—」
+  $('#usTps').textContent = offline ? '—' : (tps ? tps.toFixed(1) : '0');
+  $('#usIn').textContent = fmtNum(u.promptTokens || 0);
+  const cacheEl = $('#usCache');
+  cacheEl.textContent = hitPct === null ? '—' : hitPct.toFixed(1) + '%';
+  cacheEl.parentElement.classList.toggle('hit', hitPct !== null && hitPct >= 50);
+  $('#usIn').parentElement.title = u.source === 'api' ? '来自服务商返回的 usage' : '按字符估算（该服务商未返回 usage）';
+}
+
 function onJobUpdate(job) {
   if (!job) return;
   if (state.jobId && job.id !== state.jobId) return;
   state.job = job;
+  renderUsage(job);
   $('#jobBar').style.width = (job.percent || 0) + '%';
   $('#jobStage').textContent = job.stage || '空闲';
   $('#jobHint').textContent = job.status === 'running' ? '进行中' : (job.status === 'done' ? '已完成' : (job.status === 'failed' ? '失败' : '等待'));
@@ -307,7 +337,8 @@ function onJobEvent(evt) {
     box.textContent = '第' + e.index + '章 · ' + e.chars + ' 字\n\n' + e.text;
     box.scrollTop = box.scrollHeight;
   } else if (e.type === 'chapter:done') {
-    toast('第' + e.index + '章生成完成（' + e.words + ' 字）', 'ok');
+    const u = e.usage;
+    toast('第' + e.index + '章生成完成（' + e.words + ' 字' + (u ? ' · ' + fmtNum(u.completionTokens) + ' tok · ' + u.tps + ' tok/s' : '') + '）', 'ok');
     refreshProject();
   } else if (e.type === 'typing') {
     $('#jobEta').textContent = '第' + e.index + '章 ' + e.percent.toFixed(0) + '% · 预计剩余 ' + Math.max(1, Math.round(e.etaMs / 1000)) + 's';

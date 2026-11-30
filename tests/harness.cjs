@@ -340,6 +340,9 @@ async function runE2E(opts) {
     }
     job = last;
     check('autopilot:status', !!last && last.status === 'done', last ? { status: last.status, stage: last.stage, error: last.error, ms: Date.now() - start } : '没有任何 job');
+    // 实时 token 统计：任务结束后应累计出输出 token 与速度
+    const u = last && last.usage;
+    check('usage:recorded', !!(u && u.completionTokens > 0 && u.tps >= 0), u ? { out: u.completionTokens, tps: u.tps, chapters: u.chapters, source: u.source } : '没有 usage');
     return last ? { id: last.id, status: last.status, stage: last.stage, error: last.error, result: last.result } : null;
   });
 

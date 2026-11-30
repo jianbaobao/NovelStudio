@@ -1866,6 +1866,60 @@ it('ensureIndex()：素材很多时不在同步路径硬建索引', function () 
 });
 
 
+suite('ai/llm.js · token 用量统计');
+
+const LLM = req('ai/llm.js');
+
+it('approxTokens()：中文按字、英文按 4 字符估算', function () {
+  assert.equal(LLM.approxTokens('你好世界'), 4, '4 个汉字 = 4 token');
+  assert.equal(LLM.approxTokens('abcdefgh'), 2, '8 个字母 = 2 token');
+  assert.equal(LLM.approxTokens(''), 0);
+});
+
+it('normalizeUsage()：OpenAI / DeepSeek 的 usage', function () {
+  const u = LLM.normalizeUsage({ prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, prompt_cache_hit_tokens: 800, prompt_cache_miss_tokens: 200 });
+  assert.equal(u.promptTokens, 1000);
+  assert.equal(u.completionTokens, 500);
+  assert.equal(u.cacheHit, 800);
+  assert.equal(u.cacheMiss, 200);
+  assert.equal(u.estimated, false, '来自接口');
+});
+
+it('normalizeUsage()：Anthropic 的 input/output/cache_read', function () {
+  const u = LLM.normalizeUsage({ input_tokens: 120, output_tokens: 300, cache_read_input_tokens: 880, cache_creation_input_tokens: 0 });
+  assert.equal(u.promptTokens, 1000, 'input + cache_read');
+  assert.equal(u.completionTokens, 300);
+  assert.equal(u.cacheHit, 880);
+  assert.equal(u.cacheMiss, 120);
+});
+
+it('normalizeUsage()：没有 usage 时按估算兜底', function () {
+  const u = LLM.normalizeUsage(null, { promptTokens: 30, completionTokens: 200 });
+  assert.equal(u.estimated, true);
+  assert.equal(u.totalTokens, 230);
+});
+
+it('AI.chat 结束时会记录 lastUsage（估算模式）', async function () {
+  const ctx = makeAI('llm-usage', { provider: 'x', providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }] });
+  const orig = global.fetch;
+  global.fetch = function () {
+    return Promise.resolve({
+      ok: true, status: 200,
+      json: function () { return { choices: [{ message: { content: '这是一段测试文本，用来验证用量统计。' } }], usage: { prompt_tokens: 20, completion_tokens: 16, prompt_cache_hit_tokens: 12, prompt_cache_miss_tokens: 8 } }; },
+    });
+  };
+  try {
+    await ctx.ai.chat({ system: 's', user: 'u', stream: false });
+    const u = ctx.ai.lastUsage;
+    assert.ok(u, '有 lastUsage');
+    assert.equal(u.promptTokens, 20);
+    assert.equal(u.completionTokens, 16);
+    assert.equal(u.cacheHitRate, 60, '12/20 = 60%');
+    assert.equal(u.estimated, false);
+  } finally { global.fetch = orig; }
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

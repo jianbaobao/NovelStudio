@@ -130,6 +130,8 @@ class Writer {
             this.emit(onEvent, { type: 'chapter:delta', index, text: buf, chars: buf.length });
           }
         },
+        // 实时 token 统计：约 5 次/秒，界面上的 tok/s 靠它刷新
+        onProgress: (u) => { this.emit(onEvent, Object.assign({ type: 'usage', index: index }, u)); },
       });
       const content = res.content;
       const w = countWords(content);
@@ -138,7 +140,21 @@ class Writer {
         index, title: cleanTitle || item.title, content, summary: res.summary,
         words: w, status: 'written', engine: res.engine || this.ai.mode,
       });
-      this.emit(onEvent, { type: 'chapter:done', index, title: cleanTitle || item.title, words: w, content });
+      // 这一章的 token 用量（API 有 usage 时用真实值，否则为估算）落库，供统计与补录
+      const usage = this.ai.lastUsage || null;
+      if (usage) {
+        try {
+          this.projects.upsertChapter(projectId, { index: index, usage: {
+            promptTokens: usage.promptTokens, completionTokens: usage.completionTokens,
+            cacheHit: usage.cacheHit, cacheMiss: usage.cacheMiss, tps: usage.tps,
+            ms: usage.ms, source: usage.source,
+          } });
+        } catch (e) { /* 统计失败不影响写作 */ }
+      }
+      this.emit(onEvent, { type: 'chapter:done', index, title: cleanTitle || item.title, words: w, content, usage });
+      if (usage) {
+        this.emit(onEvent, { type: 'usage:done', index: index, usage: usage });
+      }
       if (this.logger) this.logger.ok('writer', '第' + index + '章完成 · ' + w + ' 字');
       results.push({ index, title: item.title, words: w, content });
       index++;

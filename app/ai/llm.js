@@ -34,6 +34,50 @@ function joinUrl(base, path) {
   return b + path;
 }
 
+/** 粗略估算 token：中日韩字符按 1 个，其余按 4 字符 1 个 */
+function approxTokens(text) {
+  const s = String(text || '');
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if ((c >= 0x4e00 && c <= 0x9fa5) || (c >= 0x3040 && c <= 0x30ff)) cjk++;
+  }
+  return cjk + Math.ceil((s.length - cjk) / 4);
+}
+
+/**
+ * 把各家的 usage 统一成 { promptTokens, completionTokens, cacheHit, cacheMiss, totalTokens }
+ * · OpenAI 兼容（含 DeepSeek）：prompt_tokens / completion_tokens / prompt_cache_hit_tokens / prompt_cache_miss_tokens
+ * · Anthropic：input_tokens / output_tokens / cache_read_input_tokens / cache_creation_input_tokens
+ */
+function normalizeUsage(u, fallback) {
+  const fb = fallback || {};
+  const out = {
+    promptTokens: 0, completionTokens: 0, cacheHit: 0, cacheMiss: 0, totalTokens: 0,
+    estimated: true, source: 'estimate',
+  };
+  if (u && typeof u === 'object') {
+    const hit = u.prompt_cache_hit_tokens || u.cache_read_input_tokens || 0;
+    const miss = u.prompt_cache_miss_tokens || 0;
+    const prompt = u.prompt_tokens || (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    const completion = u.completion_tokens || u.output_tokens || 0;
+    if (prompt || completion) {
+      out.promptTokens = prompt || 0;
+      out.completionTokens = completion || 0;
+      out.cacheHit = hit;
+      out.cacheMiss = miss || Math.max(0, (prompt || 0) - hit);
+      out.totalTokens = u.total_tokens || (out.promptTokens + out.completionTokens);
+      out.estimated = false;
+      out.source = 'api';
+      return out;
+    }
+  }
+  out.promptTokens = fb.promptTokens || 0;
+  out.completionTokens = fb.completionTokens || 0;
+  out.totalTokens = out.promptTokens + out.completionTokens;
+  return out;
+}
+
 function normalizeProvider(p) {
   const src = p || {};
   const protocol = src.protocol === 'anthropic' ? 'anthropic' : 'openai';
@@ -96,9 +140,24 @@ class AI {
       messages.push({ role: 'user', content: payload.user });
       body.messages = messages;
       body.stream = !!payload.stream;
+      // 让服务商在最后一帧带上 token 用量（DeepSeek / OpenAI / 硅基流动等均支持）
+      if (payload.stream) body.stream_options = { include_usage: true };
       if (payload.json) body.response_format = { type: 'json_object' };
     }
     return { url: url, headers: headers, body: body, protocol: p.protocol };
+  }
+
+  /** 从流式分片里取 usage（OpenAI 兼容在最后一帧，Anthropic 在 message_start / message_delta） */
+  parseUsage(protocol, data) {
+    try {
+      const j = JSON.parse(data);
+      if (protocol === 'anthropic') {
+        if (j.type === 'message_start' && j.message && j.message.usage) return j.message.usage;
+        if (j.type === 'message_delta' && j.usage) return j.usage;
+        return null;
+      }
+      return j.usage || null;
+    } catch (e) { return null; }
   }
 
   parseStreamChunk(protocol, data) {
@@ -127,6 +186,7 @@ class AI {
     const user = opts.user;
     const json = !!opts.json;
     const onDelta = opts.onDelta;
+    const onProgress = opts.onProgress || null;
     const signal = opts.signal;
     const ai = this.raw();
     const provider = this.active(opts.provider);
@@ -168,6 +228,26 @@ class AI {
           throw new Error('HTTP ' + res.status + hint + ' ' + truncate(txt, 180));
         }
         let text = '';
+        let usage = null;
+        const t0 = Date.now();
+        let firstAt = 0;
+        let lastEmit = 0;
+        const tick = (finished) => {
+          if (!onProgress) return;
+          const now = Date.now();
+          if (!finished && now - lastEmit < 200) return;
+          lastEmit = now;
+          const out = approxTokens(text);
+          const secs = ((finished ? now : (firstAt || now)) - t0) / 1000;
+          onProgress({
+            chars: text.length,
+            tokens: out,
+            tps: secs > 0 ? Math.round((out / secs) * 10) / 10 : 0,
+            elapsedMs: now - t0,
+            estimated: true,
+          });
+        };
+
         if (streamOn && res.body && res.body.getReader) {
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
@@ -183,16 +263,44 @@ class AI {
               if (!line.startsWith('data:')) continue;
               const data = line.slice(5).trim();
               if (!data || data === '[DONE]') continue;
+              const u = this.parseUsage(req.protocol, data);
+              if (u) usage = Object.assign(usage || {}, u);
               const delta = this.parseStreamChunk(req.protocol, data);
-              if (delta) { text += delta; onDelta(delta); }
+              if (delta) {
+                if (!firstAt) firstAt = Date.now();
+                text += delta;
+                onDelta(delta);
+                tick(false);
+              }
             }
           }
         } else {
           const j = await res.json();
           text = this.parseFull(req.protocol, j);
+          usage = j && j.usage ? j.usage : null;
         }
         if (timer) clearTimeout(timer);
         if (!text || !text.trim()) throw new Error('模型返回空内容');
+        const elapsedMs = Date.now() - t0;
+        this.lastUsage = normalizeUsage(usage, {
+          promptTokens: approxTokens(system) + approxTokens(user),
+          completionTokens: approxTokens(text),
+        });
+        this.lastUsage.ms = elapsedMs;
+        this.lastUsage.tps = elapsedMs > 0 ? Math.round((this.lastUsage.completionTokens / (elapsedMs / 1000)) * 10) / 10 : 0;
+        this.lastUsage.cacheHitRate = this.lastUsage.promptTokens
+          ? Math.round((this.lastUsage.cacheHit / this.lastUsage.promptTokens) * 1000) / 10
+          : 0;
+        if (onProgress) {
+          onProgress({
+            chars: text.length,
+            tokens: this.lastUsage.completionTokens,
+            tps: this.lastUsage.tps,
+            elapsedMs: elapsedMs,
+            usage: this.lastUsage,
+            done: true,
+          });
+        }
         return json ? extractJson(text) : text;
       } catch (e) {
         if (timer) clearTimeout(timer);
@@ -307,6 +415,7 @@ class AI {
     const ctx = p.ctx, outlineItem = p.outlineItem;
     const targetWords = p.targetWords || 2600;
     if (this.mode === 'offline') {
+      const startedAt = Date.now();
       const r = offline.makeChapter({
         book: { title: ctx.meta.title, protagonist: ctx.meta.protagonist, supporting: ctx.meta.supporting },
         index: outlineItem.index, targetWords: targetWords, outlineItem: outlineItem, refs: p.refs,
@@ -317,13 +426,24 @@ class AI {
           await sleep(3);
         }
       }
-      return { title: r.title, content: r.content, summary: r.summary, engine: 'offline' };
+      const outTokens = approxTokens(r.content);
+      const ms = Math.max(1, Date.now() - startedAt);
+      this.lastUsage = {
+        promptTokens: approxTokens(String(ctx.meta.title || '') + ' ' + String(outlineItem && outlineItem.goal || '')),
+        completionTokens: outTokens,
+        cacheHit: 0, cacheMiss: 0, totalTokens: outTokens,
+        estimated: true, source: 'offline', ms: ms,
+        tps: Math.round((outTokens / (ms / 1000)) * 10) / 10,
+        cacheHitRate: 0,
+      };
+      return { title: r.title, content: r.content, summary: r.summary, engine: 'offline', usage: this.lastUsage };
     }
     const text = await this.chat({
       system: '你是中文网络小说作者，文笔干净、有画面感，严格按要求输出正文。',
       user: prompts.chapterPrompt({ ctx: ctx, outlineItem: outlineItem, targetWords: targetWords, refs: p.refs, prevTail: p.prevTail }),
       temperature: this.raw().temperature || 1.15,
       onDelta: p.onDelta,
+      onProgress: p.onProgress,
       signal: p.signal,
     });
     const content = this.cleanChapter(text);
@@ -352,4 +472,10 @@ class AI {
   }
 }
 
-module.exports = { AI: AI, extractJson: extractJson, normalizeProvider: normalizeProvider };
+module.exports = {
+  AI: AI,
+  extractJson: extractJson,
+  normalizeProvider: normalizeProvider,
+  approxTokens: approxTokens,
+  normalizeUsage: normalizeUsage,
+};
