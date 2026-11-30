@@ -218,6 +218,7 @@ function registerIpc() {
   handle('ai:models', async (p) => ctx.ai.listModels(p && p.provider));
 
   // —— 内置 OTA 升级 ——
+  handle('quality:check', (p) => require('../quality/check.js').checkChapter(p || {}));
   handle('update:check', async (p) => ctx.updater.check(!!(p && p.force)));
   handle('update:download', async () => {
     const r = await ctx.updater.download((pr) => broadcast('update:progress', pr));

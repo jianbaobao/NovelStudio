@@ -1761,6 +1761,63 @@ it('download()：没有安装包时直接报错，不发起下载', function () 
 });
 
 
+suite('quality/check.js · 发布前体检');
+
+const QC = req('quality/check.js');
+
+it('checkChapter()：干净文案拿满分且无 issue', function () {
+  const r = QC.checkChapter({ title: '第一章 夜行', content: '（正文）' + '他推开门，风灌了进来。'.repeat(120), minWords: 500 });
+  assert.equal(r.counts.high, 0, '无红线');
+  assert.equal(r.score, 100, '满分');
+  assert.equal(r.level, 'ok');
+});
+
+it('checkChapter()：命中红线词扣分并给出定位', function () {
+  const r = QC.checkChapter({ content: '他把配方记在心里，制毒的手法早已烂熟。' + '夜风。'.repeat(60) });
+  assert.gte(r.counts.high, 1, '识别出红线词');
+  assert.lt(r.score, 100, '扣分');
+  const hit = r.issues.find(function (i) { return i.code === 'word'; });
+  assert.ok(hit, '有词命中');
+  assert.equal(hit.level, 'high');
+  assert.gte(hit.index, 0, '带位置');
+  assert.includes(hit.snippet, '制毒', '片段里能看到原文');
+});
+
+it('checkChapter()：长词优先，不会重复报子串', function () {
+  const r = QC.checkChapter({ content: '这一类赌博网站最近很活跃。' });
+  const words = r.issues.filter(function (i) { return i.code === 'word'; }).map(function (i) { return i.title; });
+  assert.equal(words.length, 1, '只报一次');
+  assert.includes(words[0], '赌博网站');
+});
+
+it('checkChapter()：识别手机号 / 微信 / 网址', function () {
+  const r = QC.checkChapter({ content: '有事加微信：abc12345，或者打 13812345678，也可以看 https://example.com/x 。' });
+  const codes = r.issues.filter(function (i) { return i.code === 'contact'; }).map(function (i) { return i.title; });
+  assert.gte(codes.length, 3, '至少三处');
+  assert.ok(codes.some(function (t) { return t.indexOf('手机号') >= 0; }), '手机号');
+  assert.ok(codes.some(function (t) { return t.indexOf('网址') >= 0; }), '网址');
+});
+
+it('checkChapter()：标点与重复段落', function () {
+  const p = '这一段的长度足够触发重复检测，因为它超过了三十个字符的门槛。';
+  const r = QC.checkChapter({ content: p + '\n' + p + '\n' + '真的吗？？？？？' });
+  assert.gte(r.counts.mid, 1, '重复段落算风险');
+  assert.ok(r.issues.some(function (i) { return i.code === 'format'; }), '标点问题');
+});
+
+it('checkChapter()：空正文与字数不足', function () {
+  const empty = QC.checkChapter({ content: '' });
+  assert.equal(empty.level, 'high', '空正文是红线');
+  const short = QC.checkChapter({ content: '太短了。', minWords: 1500 });
+  assert.ok(short.issues.some(function (i) { return i.code === 'length'; }), '字数提示');
+});
+
+it('checkChapter()：标题过长给提示', function () {
+  const r = QC.checkChapter({ content: '正文。'.repeat(200), title: '这是一个非常非常非常非常非常非常非常非常非常非常长的章节标题，用来测试长度检查是否生效' });
+  assert.ok(r.issues.some(function (i) { return i.code === 'title'; }), '标题提示');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

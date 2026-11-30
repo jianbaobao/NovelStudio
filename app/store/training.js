@@ -273,14 +273,20 @@ class TrainingDB extends EventEmitter {
         const toks = tokenize(text);
         if (!toks.length) return;
         const tf = new Map();
-        for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
+        for (let k = 0; k < toks.length; k++) {
+          const t = toks[k];
+          tf.set(t, (tf.get(t) || 0) + 1);
+        }
         const idx = meta.length;
         totalLen += toks.length;
         meta.push({ docId: doc.id, chunk: i, len: toks.length, preview: truncate(text, 120), category: doc.category, name: doc.name });
-        for (const [t, n] of tf) {
-          if (!postings.has(t)) postings.set(t, []);
-          postings.get(t).push([idx, n]);
-        }
+        // 倒排表用扁平数组存 [片段号, 词频, 片段号, 词频, ...]：
+        // 比「每个词一个 [idx,tf] 小数组」少一半对象，检索时也少一层解构
+        tf.forEach((n, t) => {
+          let post = postings.get(t);
+          if (!post) { post = []; postings.set(t, post); }
+          post.push(idx, n);
+        });
       });
     }
     this.index = { postings, meta, avgdl: meta.length ? totalLen / meta.length : 1, N: meta.length, builtAt: Date.now() };
@@ -300,8 +306,11 @@ class TrainingDB extends EventEmitter {
     for (const term of q) {
       const post = idx.postings.get(term);
       if (!post) continue;
-      const idf = Math.log(1 + (idx.N - post.length + 0.5) / (post.length + 0.5));
-      for (const [docIdx, tf] of post) {
+      const df = post.length / 2;
+      const idf = Math.log(1 + (idx.N - df + 0.5) / (df + 0.5));
+      for (let pi = 0; pi < post.length; pi += 2) {
+        const docIdx = post[pi];
+        const tf = post[pi + 1];
         const m = idx.meta[docIdx];
         if (category && m.category !== category && m.category !== '综合素材') continue;
         const denom = tf + k1 * (1 - b + b * (m.len / idx.avgdl));

@@ -614,6 +614,51 @@ async function obRunSandbox() {
   }
 }
 
+/* ---------------- 发布前体检 ---------------- */
+async function runQualityCheck() {
+  const content = $('#chapterBody') ? $('#chapterBody').value : '';
+  const title = $('#chapterTitle') ? $('#chapterTitle').value : '';
+  if (!content.trim()) { toast('这一章还没有正文', 'err'); return; }
+  let res = null;
+  try {
+    res = await invoke('quality:check', { content: content, title: title });
+  } catch (e) { toast('体检失败：' + e.message, 'err'); return; }
+  showQualityModal(res, content);
+}
+
+function showQualityModal(res, content) {
+  const mask = $('#modalMask');
+  const modal = $('#modal');
+  const color = res.level === 'high' ? '#f47174' : res.level === 'mid' ? '#f7b955' : res.level === 'low' ? '#7c8cff' : '#34d399';
+  const rows = res.issues.length
+    ? res.issues.map(function (it, i) {
+        const c = it.level === 'high' ? '#f47174' : it.level === 'mid' ? '#f7b955' : '#9aa3bd';
+        return '<button class="qi" data-i="' + i + '"><b style="color:' + c + '">' + escapeHtml(it.title) + '</b>' +
+          '<span>' + escapeHtml(it.message) + '</span>' +
+          (it.snippet ? '<i>' + escapeHtml(it.snippet) + '</i>' : '') + '</button>';
+      }).join('')
+    : '<div class="qi-empty">没发现明显问题，可以发布。</div>';
+  modal.innerHTML = '<h3>发布前体检 <span style="color:' + color + ';font-size:13px">' + res.score + ' 分</span></h3>' +
+    '<p class="qi-sum">' + escapeHtml(res.summary) + ' · 正文 ' + res.words + ' 字 · 红线 ' + (res.counts.high || 0) + ' / 风险 ' + (res.counts.mid || 0) + ' / 提示 ' + (res.counts.low || 0) + '</p>' +
+    '<div class="qi-list">' + rows + '</div>' +
+    '<div class="row-actions"><button class="btn ghost" id="qmClose">关闭</button></div>';
+  mask.hidden = false;
+  $('#qmClose').onclick = function () { mask.hidden = true; };
+  $$('#modal .qi').forEach(function (el) {
+    el.onclick = function () {
+      const it = res.issues[Number(el.dataset.i)];
+      const body = $('#chapterBody');
+      if (!body || !it) return;
+      body.focus();
+      const pos = Math.max(0, Math.min(content.length, it.index || 0));
+      body.setSelectionRange(pos, Math.min(content.length, pos + 20));
+      const ratio = content.length ? pos / content.length : 0;
+      body.scrollTop = Math.max(0, body.scrollHeight * ratio - body.clientHeight / 2);
+      mask.hidden = true;
+    };
+  });
+}
+
 /* ---------------- 内置 OTA 升级 ---------------- */
 const UPDATE_SEEN_KEY = 'ns.update.seen';
 
@@ -1163,6 +1208,9 @@ function bind() {
     setBrowserOpen(true);
     startJob(jobPayload('publish', { chaptersPerRun: 1, onlyIndex: state.chapterIndex, fillBookMeta: true }));
   };
+
+  const btnCheck = $('#btnCheckChapter');
+  if (btnCheck) btnCheck.onclick = runQualityCheck;
 
   wireUpdate();
 

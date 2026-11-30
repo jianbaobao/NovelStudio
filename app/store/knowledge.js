@@ -33,6 +33,22 @@ function categoryOf(relPath) {
 
 const STOP = new Set(['的', '了', '是', '在', '和', '与', '也', '就', '都', '而', '及', '着', '或', '一个', '我们', '你们', '他们', '这个', '那个', '如果', '因为', '所以', '但是', '可以', '需要', '不是', '没有', '通过']);
 
+/** 只读文件头若干字节，避免把十几 MB 的语料整本读进来 */
+async function readHead(file, maxBytes) {
+  const fsp = fs.promises;
+  let fh = null;
+  try {
+    fh = await fsp.open(file, 'r');
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const res = await fh.read(buf, 0, maxBytes, 0);
+    return buf.toString('utf8', 0, res.bytesRead);
+  } catch (e) {
+    return null;
+  } finally {
+    if (fh) { try { await fh.close(); } catch (e) {} }
+  }
+}
+
 function profileText(text, cap) {
   const body = text.length > cap ? text.slice(0, cap) : text;
   const toks = tokenize(body);
@@ -45,7 +61,7 @@ function profileText(text, cap) {
   const entries = Object.keys(tf).map(function (k) { return [k, tf[k]]; });
   entries.sort(function (a, b) { return b[1] - a[1] || (a[0] < b[0] ? -1 : 1); });
   const top = Object.create(null);
-  for (let i = 0; i < entries.length && i < 80; i++) top[entries[i][0]] = entries[i][1];
+  for (let i = 0; i < entries.length && i < 48; i++) top[entries[i][0]] = entries[i][1];
   return { tokens: toks.length, terms: top };
 }
 
@@ -57,25 +73,36 @@ class KnowledgeIndex extends EventEmitter {
     this.dir = ensureDir(path.join(dataDir, 'kb'));
     this.file = path.join(this.dir, 'index.json');
     this.maxFileMB = 12;
-    this.capChars = 512 * 1024;
-    this.load();
+    // 画像只取文件头：64KB 足够提取主题词，且能把万级文件的建索引压进十几秒
+    this.capChars = 64 * 1024;
+    this.concurrency = 16;
+    this.roots = [];
+    this.files = [];
+    this.builtAt = 0;
+    this._postings = null;
+    this._loaded = false;
   }
 
-  load() {
+  /** 索引文件可能几 MB，启动时不必读——第一次用到再加载 */
+  _ensureLoaded() {
+    if (this._loaded) return;
+    this._loaded = true;
     const saved = readJsonSafe(this.file, null);
     this.roots = (saved && saved.roots) || [];
     this.files = (saved && saved.files) || [];
     this.builtAt = (saved && saved.builtAt) || 0;
-    this._postings = null;
   }
+
+  load() { this._loaded = false; this._ensureLoaded(); }
 
   save() {
     atomicWriteJson(this.file, { roots: this.roots, files: this.files, builtAt: this.builtAt });
   }
 
-  listRoots() { return this.roots; }
+  listRoots() { this._ensureLoaded(); return this.roots; }
 
   addRoot(dir, name) {
+    this._ensureLoaded();
     const abs = path.resolve(dir);
     if (!fs.existsSync(abs)) throw new Error('目录不存在：' + abs);
     const stat = fs.statSync(abs);
@@ -96,6 +123,7 @@ class KnowledgeIndex extends EventEmitter {
   }
 
   removeRoot(id) {
+    this._ensureLoaded();
     this.roots = this.roots.filter(function (r) { return r.id !== id; });
     this.files = this.files.filter(function (f) { return f.rootId !== id; });
     this._postings = null;
@@ -106,16 +134,17 @@ class KnowledgeIndex extends EventEmitter {
   /** 遍历挂载目录，建立文件级画像（只读，不复制不改动） */
   async scan(opts) {
     opts = opts || {};
+    this._ensureLoaded();
     const onProgress = opts.onProgress || function () {};
     const roots = this.roots;
     if (!roots.length) return { files: 0, chars: 0, ms: 0, roots: 0 };
     const started = Date.now();
     const old = new Map();
     this.files.forEach(function (f) { old.set(f.abs, f); });
-    const out = [];
-    let scanned = 0;
     let bytes = 0;
 
+    // 1) 先把候选文件列出来（readdir 很快，不读内容）
+    const tasks = [];
     for (let ri = 0; ri < roots.length; ri++) {
       const root = roots[ri];
       const stack = [root.path];
@@ -136,37 +165,64 @@ class KnowledgeIndex extends EventEmitter {
           let st = null;
           try { st = fs.statSync(abs); } catch (e) { continue; }
           if (!st || st.size > this.maxFileMB * 1024 * 1024) continue;
-          scanned++;
-          if (scanned % 200 === 0) onProgress({ scanned: scanned, files: out.length, bytes: bytes });
-          const cached = old.get(abs);
-          if (cached && cached.mtime === st.mtimeMs && cached.size === st.size) {
-            out.push(cached);
-            bytes += st.size;
-            continue;
-          }
-          let text = '';
-          try { text = fs.readFileSync(abs, 'utf8'); } catch (e) { continue; }
-          const prof = profileText(text, this.capChars);
-          const rel = path.relative(root.path, abs);
-          out.push({
-            id: 'f_' + (out.length + 1).toString(36) + '_' + st.mtimeMs.toString(36),
-            rootId: root.id,
-            rel: rel,
-            abs: abs,
-            name: ent.name,
-            ext: ext,
-            size: st.size,
-            mtime: st.mtimeMs,
-            chars: text.length,
-            tokens: prof.tokens,
-            terms: prof.terms,
-            category: categoryOf(rel),
-            title: ent.name.replace(/\.[^.]+$/, ''),
-          });
-          bytes += st.size;
+          tasks.push({ abs: abs, name: ent.name, ext: ext, size: st.size, mtime: st.mtimeMs, root: root });
         }
       }
     }
+
+    // 2) 并发读取 + 取词（未改动的文件直接复用上次画像）
+    const out = new Array(tasks.length);
+    let next = 0;
+    let done = 0;
+    let scanned = 0;
+    const self = this;
+    const worker = async function () {
+      for (;;) {
+        const i = next++;
+        if (i >= tasks.length) return;
+        const t = tasks[i];
+        scanned++;
+        const cached = old.get(t.abs);
+        if (cached && cached.mtime === t.mtime && cached.size === t.size) {
+          out[i] = cached;
+          bytes += t.size;
+          done++;
+          continue;
+        }
+        const text = await readHead(t.abs, self.capChars);
+        if (text === null) { out[i] = null; done++; continue; }
+        const prof = profileText(text, self.capChars);
+        const rel = path.relative(t.root.path, t.abs);
+        // 只读了文件头，超过采样上限时按字节数估算全文长度，避免统计虚低
+        const fullChars = t.size <= self.capChars
+          ? text.length
+          : Math.round(t.size / ((t.ext === '.json' || t.ext === '.csv') ? 1.6 : 2.7));
+        out[i] = {
+          id: 'f_' + (i + 1).toString(36) + '_' + t.mtime.toString(36),
+          rootId: t.root.id,
+          rel: rel,
+          abs: t.abs,
+          name: t.name,
+          ext: t.ext,
+          size: t.size,
+          mtime: t.mtime,
+          chars: fullChars,
+          tokens: prof.tokens,
+          terms: prof.terms,
+          category: categoryOf(rel),
+          title: t.name.replace(/\.[^.]+$/, ''),
+        };
+        bytes += t.size;
+        done++;
+        if (done % 60 === 0) onProgress({ scanned: done, files: done, bytes: bytes });
+      }
+    };
+    const pool = [];
+    for (let i = 0; i < this.concurrency; i++) pool.push(worker());
+    await Promise.all(pool);
+    const kept = out.filter(Boolean);
+    out.length = 0;
+    kept.forEach(function (f) { out.push(f); });
 
     // 同一主题常同时存在 raw/xxx.json 与 xxx.md（内容相同的抓取结果），
     // 索引时保留两者，但检索时只暴露可读的 .md，避免结果成对重复。
@@ -194,6 +250,7 @@ class KnowledgeIndex extends EventEmitter {
   }
 
   _ensurePostings() {
+    this._ensureLoaded();
     if (this._postings) return this._postings;
     const postings = new Map();
     let totalLen = 0;
@@ -202,8 +259,9 @@ class KnowledgeIndex extends EventEmitter {
       totalLen += f.tokens || 1;
       const terms = f.terms || {};
       for (const term in terms) {
-        if (!postings.has(term)) postings.set(term, []);
-        postings.get(term).push([i, terms[term]]);
+        let post = postings.get(term);
+        if (!post) { post = []; postings.set(term, post); }
+        post.push(i, terms[term]);   // 扁平存 [文件号, 词频, ...]
       }
     }
     this._postings = { postings: postings, N: this.files.length, avgdl: this.files.length ? totalLen / this.files.length : 1 };
@@ -211,6 +269,7 @@ class KnowledgeIndex extends EventEmitter {
   }
 
   search(query, opts) {
+    this._ensureLoaded();
     opts = opts || {};
     const k = opts.k || 20;
     const idx = this._ensurePostings();
@@ -221,9 +280,10 @@ class KnowledgeIndex extends EventEmitter {
     for (let qi = 0; qi < q.length; qi++) {
       const post = idx.postings.get(q[qi]);
       if (!post) continue;
-      const idf = Math.log(1 + (idx.N - post.length + 0.5) / (post.length + 0.5));
-      for (let i = 0; i < post.length; i++) {
-        const fi = post[i][0], tf = post[i][1];
+      const df = post.length / 2;
+      const idf = Math.log(1 + (idx.N - df + 0.5) / (df + 0.5));
+      for (let pi = 0; pi < post.length; pi += 2) {
+        const fi = post[pi], tf = post[pi + 1];
         const f = this.files[fi];
         if (f.hidden) continue;
         if (opts.category && f.category !== opts.category) continue;
@@ -241,6 +301,7 @@ class KnowledgeIndex extends EventEmitter {
 
   /** 从命中文件里抓取与查询相关的段落 */
   snippets(fileId, query, maxChars) {
+    this._ensureLoaded();
     const f = this.files.find(function (x) { return x.id === fileId; });
     if (!f) return '';
     let text = '';
@@ -283,6 +344,7 @@ class KnowledgeIndex extends EventEmitter {
   }
 
   stats() {
+    this._ensureLoaded();
     const byCat = {};
     const byExt = {};
     let chars = 0;
@@ -305,6 +367,7 @@ class KnowledgeIndex extends EventEmitter {
   }
 
   list(opts) {
+    this._ensureLoaded();
     opts = opts || {};
     const q = opts.query ? String(opts.query).toLowerCase() : '';
     const cat = opts.category || '';
