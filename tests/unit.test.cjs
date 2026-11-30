@@ -1982,6 +1982,83 @@ it('forceCancel()：卡死时强制结束并释放队列', async function () {
 });
 
 
+suite('ai/llm.js · 流式与重试');
+
+it('plan() 走流式：请求体带 stream_options，且能从流里拼出 JSON', async function () {
+  const ctx = makeAI('llm-stream', { engine: 'api', provider: 'x', providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }] });
+  let sentBody = null;
+  const orig = global.fetch;
+  const payload = JSON.stringify({ title: '夜行', genre: '都市异能', meta: {}, outline: [{ index: 1, title: '第1章', goal: 'g', conflict: 'c', hook: 'h' }] });
+  global.fetch = function (url, opts) {
+    sentBody = JSON.parse(opts.body);
+    const chunks = [];
+    for (let i = 0; i < payload.length; i += 40) {
+      chunks.push('data: ' + JSON.stringify({ choices: [{ delta: { content: payload.slice(i, i + 40) } }] }) + '\n\n');
+    }
+    chunks.push('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 30, completion_tokens: 60 } }) + '\n\n');
+    chunks.push('data: [DONE]\n\n');
+    const encoder = new TextEncoder();
+    let i = 0;
+    const stream = new ReadableStream({
+      pull: function (c) {
+        if (i < chunks.length) c.enqueue(encoder.encode(chunks[i++]));
+        else c.close();
+      },
+    });
+    return Promise.resolve({ ok: true, status: 200, body: stream });
+  };
+  try {
+    const book = await ctx.ai.plan({ direction: '都市异能', count: 12 });
+    assert.ok(sentBody, '发起了请求');
+    assert.equal(sentBody.stream, true, '用流式');
+    assert.deepEqual(sentBody.stream_options, { include_usage: true }, '带 include_usage');
+    assert.equal(book.title, '夜行', '解析出书名');
+    assert.equal(book.outline.length, 1, '解析出大纲');
+  } finally { global.fetch = orig; }
+});
+
+it('5xx 会重试，4xx 不重试', async function () {
+  const ctx = makeAI('llm-retry', { engine: 'api', provider: 'x', providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }] });
+  const orig = global.fetch;
+  let calls = 0;
+  global.fetch = function () {
+    calls++;
+    return Promise.resolve({ ok: false, status: 504, text: function () { return Promise.resolve('gateway timeout'); } });
+  };
+  try {
+    let err = null;
+    try { await ctx.ai.chat({ system: 's', user: 'u', stream: false, maxTokens: 10 }); } catch (e) { err = e; }
+    assert.ok(err, '最终失败');
+    assert.equal(calls, 4, '5xx 重试 4 次');
+  } finally { global.fetch = orig; }
+});
+
+it('400 且带 stream_options 时自动去掉后重试', async function () {
+  const ctx = makeAI('llm-400', { engine: 'api', provider: 'x', providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }] });
+  const orig = global.fetch;
+  const bodies = [];
+  global.fetch = function (url, opts) {
+    bodies.push(JSON.parse(opts.body));
+    if (bodies.length === 1) return Promise.resolve({ ok: false, status: 400, text: function () { return Promise.resolve('bad stream_options'); } });
+    const encoder = new TextEncoder();
+    const s = new ReadableStream({
+      start: function (c) {
+        c.enqueue(encoder.encode('data: ' + JSON.stringify({ choices: [{ delta: { content: '好的' } }] }) + '\n\n'));
+        c.enqueue(encoder.encode('data: [DONE]\n\n'));
+        c.close();
+      },
+    });
+    return Promise.resolve({ ok: true, status: 200, body: s });
+  };
+  try {
+    const out = await ctx.ai.chat({ system: 's', user: 'u', maxTokens: 10 });
+    assert.equal(out.trim(), '好的', '重试成功');
+    assert.ok(bodies[0].stream_options, '第一次带 stream_options');
+    assert.equal(bodies[1].stream_options, undefined, '第二次已去掉');
+  } finally { global.fetch = orig; }
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

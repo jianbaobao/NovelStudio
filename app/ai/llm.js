@@ -141,7 +141,8 @@ class AI {
       body.messages = messages;
       body.stream = !!payload.stream;
       // 让服务商在最后一帧带上 token 用量（DeepSeek / OpenAI / 硅基流动等均支持）
-      if (payload.stream) body.stream_options = { include_usage: true };
+      // 个别兼容实现不认 stream_options，遇到 400 会自动去掉再试（见 chat 的 catch）
+      if (payload.stream && !this._noStreamOptions) body.stream_options = { include_usage: true };
       if (payload.json) body.response_format = { type: 'json_object' };
     }
     return { url: url, headers: headers, body: body, protocol: p.protocol };
@@ -194,7 +195,10 @@ class AI {
     if (!provider.baseUrl) throw new Error('未配置接口地址（Base URL）');
     if (!provider.model) throw new Error('未配置模型名');
 
-    const streamOn = (opts.stream === undefined ? ai.stream !== false : !!opts.stream) && !!onDelta;
+    // 流式与「有没有 onDelta」解耦：即使不需要实时文本（比如生成 JSON 大纲），
+    // 也走流式——网关通常对「长时间没有首包」才会 504，流式能显著降低超时概率。
+    const streamOn = opts.stream === undefined ? ai.stream !== false : !!opts.stream;
+    const emitDelta = onDelta || function () {};
     const req = this.buildRequest(provider, {
       system: system || '你是资深中文网络小说作者。',
       user: user,
@@ -206,7 +210,9 @@ class AI {
 
     let attempt = 0;
     let lastErr = null;
-    while (attempt < 3) {
+    const maxAttempts = 4;
+    const backoff = [1500, 4000, 9000];
+    while (attempt < maxAttempts) {
       attempt++;
       let timer = null;
       try {
@@ -269,7 +275,7 @@ class AI {
               if (delta) {
                 if (!firstAt) firstAt = Date.now();
                 text += delta;
-                onDelta(delta);
+                emitDelta(delta);
                 tick(false);
               }
             }
@@ -310,10 +316,29 @@ class AI {
         }
         lastErr = e;
         this.lastError = e.message;
-        const retryable = !/HTTP 4\d\d/.test(e.message) || /HTTP 429/.test(e.message);
-        if (this.logger) this.logger.warn('ai', '调用失败(' + attempt + '/3) [' + provider.name + ']：' + e.message);
-        if (!retryable || attempt >= 3) break;
-        await sleep(900 * attempt);
+        const status = (e.message.match(/HTTP (\d{3})/) || [])[1];
+        // 400 且带了 stream_options：多半是服务商不认这个字段，去掉后重试
+        if (status === '400' && streamOn && !this._noStreamOptions) {
+          this._noStreamOptions = true;
+          if (this.logger) this.logger.warn('ai', '服务商不接受 stream_options，已关闭后重试');
+          const req2 = this.buildRequest(provider, {
+            system: system || '你是资深中文网络小说作者。',
+            user: user,
+            temperature: opts.temperature === undefined ? ai.temperature : opts.temperature,
+            maxTokens: opts.maxTokens || ai.maxTokens || 8000,
+            stream: true,
+            json: json,
+          });
+          req.url = req2.url; req.headers = req2.headers; req.body = req2.body;
+          await sleep(300);
+          continue;
+        }
+        const retryable = !status || Number(status) >= 500 || Number(status) === 429;
+        if (this.logger) this.logger.warn('ai', '调用失败(' + attempt + '/' + maxAttempts + ') [' + provider.name + ']：' + e.message);
+        if (!retryable || attempt >= maxAttempts) break;
+        const wait = backoff[Math.min(attempt - 1, backoff.length - 1)];
+        if (this.logger) this.logger.info('ai', (wait / 1000) + ' 秒后重试…');
+        await sleep(wait);
       }
     }
     throw lastErr || new Error('AI 调用失败');

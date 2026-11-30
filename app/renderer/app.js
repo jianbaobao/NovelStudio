@@ -267,8 +267,26 @@ function jobPayload(type, extra) {
   return spec;
 }
 
+let jobTicker = null;
+function startJobTicker() {
+  clearInterval(jobTicker);
+  const startedAt = Date.now();
+  jobTicker = setInterval(function () {
+    const st = $('#jobStage');
+    const eta = $('#jobEta');
+    if (!eta || !st) return;
+    const running = state.job && state.job.status === 'running';
+    if (!running) { clearInterval(jobTicker); jobTicker = null; return; }
+    // 打字阶段由 typing 事件自己写 ETA，这里只补「等待模型」的耗时
+    if (String(eta.textContent || '').indexOf('第') === 0) return;
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    eta.textContent = '已用时 ' + secs + 's' + (secs > 8 ? ' · 等待模型响应…' : '');
+  }, 1000);
+}
+
 async function startJob(spec) {
   if (!spec) return;
+  startJobTicker();
   $('#btnStop').disabled = false;
   $('#livePreview').textContent = '';
   $('#statusDot').classList.add('busy');
@@ -317,6 +335,7 @@ function onJobUpdate(job) {
   $('#jobStage').textContent = job.stage || '空闲';
   $('#jobHint').textContent = job.status === 'running' ? '进行中' : (job.status === 'done' ? '已完成' : (job.status === 'failed' ? '失败' : '等待'));
   if (job.status !== 'running') {
+    if (jobTicker) { clearInterval(jobTicker); jobTicker = null; }
     const stopBtn = $('#btnStop');
     stopBtn.disabled = true;
     stopBtn.dataset.force = '0';
