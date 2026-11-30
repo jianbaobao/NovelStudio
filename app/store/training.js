@@ -263,6 +263,79 @@ class TrainingDB extends EventEmitter {
     this.emit('change', { type: 'remove', id });
   }
 
+  /**
+   * 异步重建索引：并发读分片 + 每篇让出事件循环。
+   * 大库（上千篇素材）时同步 buildIndex 会把主进程卡住，这个方法全程不阻塞 UI。
+   */
+  async buildIndexAsync(opts) {
+    opts = opts || {};
+    const onProgress = opts.onProgress || function () {};
+    if (this._building) return this._building;
+    const self = this;
+    this._building = (async function () {
+      const started = Date.now();
+      const postings = new Map();
+      const meta = [];
+      let totalLen = 0;
+      const docs = self.docs.slice();
+      const total = docs.length;
+      let cursor = 0;
+      let done = 0;
+      const fsp = fs.promises;
+
+      const worker = async function () {
+        for (;;) {
+          const i = cursor++;
+          if (i >= total) return;
+          const doc = docs[i];
+          let chunks = [];
+          try {
+            chunks = JSON.parse(await fsp.readFile(path.join(self.chunkDir, doc.id + '.json'), 'utf8'));
+          } catch (e) { chunks = []; }
+          if (Array.isArray(chunks)) {
+            for (let ci = 0; ci < chunks.length; ci++) {
+              const toks = tokenize(chunks[ci]);
+              if (!toks.length) continue;
+              const tf = new Map();
+              for (let k = 0; k < toks.length; k++) {
+                const t = toks[k];
+                tf.set(t, (tf.get(t) || 0) + 1);
+              }
+              const idx = meta.length;
+              totalLen += toks.length;
+              meta.push({ docId: doc.id, chunk: ci, len: toks.length, preview: truncate(chunks[ci], 120), category: doc.category, name: doc.name });
+              tf.forEach(function (n, t) {
+                let post = postings.get(t);
+                if (!post) { post = []; postings.set(t, post); }
+                post.push(idx, n);
+              });
+            }
+          }
+          done++;
+          if (done % 5 === 0 || done === total) onProgress({ done: done, total: total, chunks: meta.length });
+          // 让出事件循环：这一步是不卡界面的关键
+          await new Promise(function (r) { setImmediate(r); });
+        }
+      };
+
+      const pool = [];
+      for (let i = 0; i < 6; i++) pool.push(worker());
+      await Promise.all(pool);
+
+      self.index = { postings: postings, meta: meta, avgdl: meta.length ? totalLen / meta.length : 1, N: meta.length, builtAt: Date.now() };
+      self.emit('index', { chunks: meta.length });
+      if (self.logger) self.logger.ok('db', '索引重建完成：' + meta.length + ' 个片段 · ' + (Date.now() - started) + 'ms');
+      return self.index;
+    })().finally(function () { self._building = null; });
+    return this._building;
+  }
+
+  /** 索引没建好时先建好（写作前、检索前调用） */
+  async ensureReady(opts) {
+    if (this.index) return this.index;
+    return this.buildIndexAsync(opts);
+  }
+
   buildIndex() {
     const postings = new Map();
     const meta = [];
@@ -295,7 +368,17 @@ class TrainingDB extends EventEmitter {
     return this.index;
   }
 
-  ensureIndex() { if (!this.index) this.buildIndex(); return this.index; }
+  /**
+   * 同步取索引（检索路径用）。库里素材很多时不再同步硬建（会卡死），
+   * 改为后台异步构建并先返回空索引，等构建完下一次检索就正常了。
+   */
+  ensureIndex() {
+    if (this.index) return this.index;
+    if (this._building) return { postings: new Map(), meta: [], avgdl: 1, N: 0, building: true };
+    if (this.docs.length > 60) { this.buildIndexAsync().catch(function () {}); return { postings: new Map(), meta: [], avgdl: 1, N: 0, building: true }; }
+    this.buildIndex();
+    return this.index;
+  }
 
   search(query, { k = 8, category } = {}) {
     const idx = this.ensureIndex();

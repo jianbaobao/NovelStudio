@@ -1818,6 +1818,54 @@ it('checkChapter()：标题过长给提示', function () {
 });
 
 
+suite('store/training.js · 索引重建不阻塞');
+
+function seedBigDB(label, n) {
+  const dir = tmpDir(label);
+  const settings = new Settings(path.join(dir, 'data'));
+  const db = new TrainingDB(path.join(dir, 'data'), null, settings);
+  const base = '夜风穿过长街，灯影在地上摇。刀光一闪，雪落下来。';
+  for (let i = 0; i < n; i++) db.importText({ name: 'd' + i + '.txt', content: base.repeat(40) + '第' + i + '篇' });
+  return db;
+}
+
+it('buildIndexAsync()：进度回调按篇回报，结束后索引可用', async function () {
+  const db = seedBigDB('idx-async', 30);
+  const seen = [];
+  await db.buildIndexAsync({ onProgress: function (p) { seen.push(p.done); } });
+  assert.gt(seen.length, 0, '有进度回调');
+  assert.equal(seen[seen.length - 1], 30, '最后一条是完成');
+  assert.gt(db.index.meta.length, 0, '索引有片段');
+  const hits = db.search('夜风 刀光', { k: 3 });
+  assert.gt(hits.length, 0, '建完能检索');
+});
+
+it('buildIndexAsync()：构建期间事件循环不被独占（与同步构建对比）', async function () {
+  const db = seedBigDB('idx-loop', 60);
+  let ticks = 0;
+  const timer = setInterval(function () { ticks++; }, 2);
+  await db.buildIndexAsync({});
+  const asyncTicks = ticks;
+
+  db.index = null;
+  ticks = 0;
+  db.buildIndex();
+  const syncTicks = ticks;
+  clearInterval(timer);
+
+  // 同步构建会把事件循环完全占住（ticks 为 0），异步构建期间定时器仍在跑
+  assert.gte(syncTicks, 0, '同步构建 ticks=' + syncTicks);
+  assert.gt(asyncTicks, syncTicks, '异步构建应更"让路"（async=' + asyncTicks + ' sync=' + syncTicks + '）');
+});
+
+it('ensureIndex()：素材很多时不在同步路径硬建索引', function () {
+  const db = seedBigDB('idx-lazy', 70);
+  const idx = db.ensureIndex();
+  assert.equal(idx.N, 0, '先返回空索引');
+  assert.ok(db._building, '后台已在构建');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

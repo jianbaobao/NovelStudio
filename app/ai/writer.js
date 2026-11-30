@@ -102,6 +102,10 @@ class Writer {
   async writeChapters(projectId, { count = 3, targetWords, onEvent, signal } = {}) {
     const project = this.projects.get(projectId);
     if (!project) throw new Error('作品不存在');
+    // 训练库索引可能在后台重建：先等它就绪，避免这一轮引不到素材（不会阻塞界面）
+    if (this.training && this.training.ensureReady) {
+      try { await this.training.ensureReady(); } catch (e) { /* 索引失败不影响写作 */ }
+    }
     const words = targetWords || project.run.targetWordsPerChapter || 2600;
     const results = [];
     let index = this.projects.nextChapterIndex(projectId);

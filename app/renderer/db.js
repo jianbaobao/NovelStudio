@@ -377,6 +377,21 @@ function bind() {
   });
 
   window.api.on('db:changed', () => reload());
+  window.api.on('db:progress', (p) => {
+    const bar = document.getElementById('dbBar');
+    const txt = $('#dbStatus');
+    if (!p) return;
+    if (p.done) {
+      if (bar) bar.style.width = '100%';
+      if (txt) txt.textContent = '索引已更新';
+      setTimeout(function () { if (bar) bar.style.width = '0%'; }, 900);
+      return;
+    }
+    const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+    if (bar) bar.style.width = pct + '%';
+    if (txt) txt.textContent = '重建索引 ' + p.done + '/' + p.total + ' 篇 · ' + pct + '%';
+  });
+
   window.api.on('kb:changed', () => loadKb());
   window.api.on('kb:progress', (p) => {
     if (!p) return;

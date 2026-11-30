@@ -327,6 +327,13 @@ function registerIpc() {
     return { ok: false, reason: '未匹配到元素' };
   });
 
+  /** 导入/删除后不阻塞返回：索引在后台异步重建，进度通过 db:progress 推给界面 */
+  const kickIndex = () => {
+    if (ctx.training._building) return;
+    ctx.training.buildIndexAsync({ onProgress: (p) => broadcast('db:progress', p) })
+      .then(() => broadcast('db:progress', { done: true }))
+      .catch((e) => ctx.logger.warn('db', '索引重建失败：' + e.message));
+  };
   handle('db:list', () => ctx.training.list());
   handle('db:stats', () => ctx.training.ensureIndexManifest());
   handle('db:import', async () => {
@@ -336,10 +343,12 @@ function registerIpc() {
       filters: [{ name: '文本素材', extensions: ['txt', 'md', 'markdown', 'json', 'csv'] }],
     });
     if (res.canceled) return [];
-    return res.filePaths.map(fp => {
+    const out = res.filePaths.map(fp => {
       const info = readAnyText(fp);
       return ctx.training.importText({ name: path.basename(fp), content: info.text, source: fp, bytes: info.bytes, encoding: info.encoding });
     });
+    kickIndex();
+    return out;
   });
   handle('db:importPaths', (paths) => {
     const out = [];
@@ -349,6 +358,7 @@ function registerIpc() {
         out.push(ctx.training.importText({ name: path.basename(fp), content: info.text, source: fp, bytes: info.bytes, encoding: info.encoding }));
       } catch (e) { ctx.logger.warn('db', '导入失败 ' + fp + '：' + e.message); }
     }
+    kickIndex();
     return out;
   });
   handle('db:importSamples', () => {
@@ -378,9 +388,13 @@ function registerIpc() {
     }
     return done;
   });
-  handle('db:remove', (id) => { ctx.training.remove(id); return true; });
+  handle('db:remove', (id) => { ctx.training.remove(id); kickIndex(); return true; });
   handle('db:search', (q) => ctx.training.search(q.query, { k: q.k || 10, category: q.category }));
-  handle('db:reindex', () => { ctx.training.buildIndex(); return ctx.training.ensureIndexManifest(); });
+  handle('db:reindex', async () => {
+    await ctx.training.buildIndexAsync({ onProgress: (p) => broadcast('db:progress', p) });
+    broadcast('db:progress', { done: true });
+    return ctx.training.ensureIndexManifest();
+  });
   handle('db:chunks', (id) => ctx.training.chunks(id));
 
   // —— 外部知识库（只读挂载）——
