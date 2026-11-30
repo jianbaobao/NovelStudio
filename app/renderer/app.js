@@ -243,6 +243,7 @@ function jobPayload(type, extra) {
   const targetWords = Number($('#targetWords').value) || 2600;
   const platform = $('#platform').value;
   const autoPublish = $('#autoPublish').checked;
+  const autoCreateBook = $('#autoCreateBook') ? $('#autoCreateBook').checked : true;
   const batchMode = ($('#batchMode') && $('#batchMode').value) || 'each';
   const spec = Object.assign({
     type: type,
@@ -252,6 +253,7 @@ function jobPayload(type, extra) {
     targetWords: targetWords,
     platform: platform,
     autoPublish: autoPublish,
+    createBook: autoCreateBook,
     fillBookMeta: true,
     typingSpeed: state.settings ? (state.settings.typing.speed || 1) : 1,
     direction: $('#direction').value,
@@ -1074,7 +1076,9 @@ const SEL_FIELDS = [
   ['synopsis', '简介'],
   ['protagonist', '主角'],
   ['tags', '标签'],
+  ['newBook', '新建作品入口'],
   ['submitBook', '提交作品'],
+  ['createSubmit', '创建作品按钮'],
   ['chapterTitle', '章节名'],
   ['content', '正文编辑区'],
   ['newChapterBtn', '新建章节'],
@@ -1243,6 +1247,7 @@ function bind() {
   $('#btnBrowserToggle').onclick = () => { setBrowserOpen(!document.body.classList.contains('browser-open')); };
 
   $('#btnPlan').onclick = () => startJob(jobPayload('plan', { outlineCount: 12 }));
+  $('#btnCreateBook').onclick = () => { setBrowserOpen(true); startJob(jobPayload('book')); };
   $('#btnWriteOnly').onclick = () => startJob(jobPayload('write'));
   $('#btnAutopilot').onclick = () => { setBrowserOpen(true); startJob(jobPayload('autopilot')); };
   let stopTimer = null;

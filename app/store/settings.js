@@ -56,7 +56,13 @@ const DEFAULTS = {
       baseUrl: 'http://127.0.0.1:7788',
       loginPath: '/login',
       workbenchPath: '/author',
-      selectors: {},
+      selectors: {
+        bookName: '#bookName',
+        synopsis: '#synopsis',
+        protagonist: '#protagonist',
+        tags: '#tags',
+        createSubmit: '#createBook',
+      },
     },
     fanqie: {
       enabled: true,
@@ -74,6 +80,8 @@ const DEFAULTS = {
         saveBtn: '',
         publishBtn: '',
         newChapterBtn: '',
+        newBook: '',
+        createSubmit: '',
       },
     },
     qimao: {
@@ -92,6 +100,8 @@ const DEFAULTS = {
         saveBtn: '',
         publishBtn: '',
         newChapterBtn: '',
+        newBook: '',
+        createSubmit: '',
       },
     },
   },

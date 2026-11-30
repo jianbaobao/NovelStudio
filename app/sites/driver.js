@@ -56,8 +56,9 @@ class SiteDriver {
     return true;
   }
 
-  /** 填写作品信息（书名 / 简介 / 主角 / 标签） */
-  async fillBookMeta(meta, onEvent) {
+  /** 填写作品信息（书名 / 简介 / 主角 / 标签），opts.submit=false 时只填不提交 */
+  async fillBookMeta(meta, onEvent, opts) {
+    opts = opts || {};
     const fields = [
       ['bookName', meta.title],
       ['synopsis', meta.synopsis],
@@ -79,9 +80,10 @@ class SiteDriver {
         this.emit({ type: 'warn', text: '填写 ' + f[0] + ' 失败：' + e.message });
       }
     }
-    if (filled) {
+    if (filled && opts.submit !== false) {
+      const kind = opts.submitKind || 'submitBook';
       try {
-        await clickButton(this.cdp, 'submitBook', this.sel('submitBook'), 4000);
+        await clickButton(this.cdp, kind, this.sel(kind), 4000);
         this.emit({ type: 'meta', text: '已提交作品信息' });
         await sleep(1500);
       } catch (e) {
@@ -89,6 +91,56 @@ class SiteDriver {
       }
     }
     return filled;
+  }
+
+  /**
+   * 自动新建作品：进工作台 → 点「新建作品」→ 填基本信息 → 提交 → 等到作品页
+   * 全流程走页面元素定位；入口按钮找不到时，如果当前页已有表单（有些站是内嵌表单）会直接继续。
+   */
+  async createBook(meta, opts) {
+    opts = opts || {};
+    const url = this.base() + (this.cfg.workbenchPath || '/');
+    this.emit({ type: 'phase', phase: 'book', text: '打开作者后台，准备新建作品…' });
+    await this.go(url);
+
+    const entry = await clickButton(this.cdp, 'newBook', this.sel('newBook'), 3000).catch(() => false);
+    if (entry) {
+      this.emit({ type: 'meta', text: '已点击「新建作品」' });
+      await sleep(900);
+    } else {
+      this.emit({ type: 'warn', text: '没找到「新建作品」入口，若当前页已有表单则直接填写' });
+    }
+
+    const formOk = await waitLocate(this.cdp, 'bookName', this.sel('bookName'), 12000).catch(() => null);
+    if (!formOk) throw new Error('新建作品表单没有出现，请在设置里录制「书名」输入框');
+
+    const filled = await this.fillBookMeta(meta, this.emit, { submit: false });
+    if (!filled) throw new Error('作品信息一个字段都没填上');
+    await sleep(400);
+
+    const ok = await clickButton(this.cdp, 'createSubmit', this.sel('createSubmit'), 6000).catch(() => false);
+    if (!ok) {
+      const ok2 = await clickButton(this.cdp, 'submitBook', this.sel('submitBook'), 3000).catch(() => false);
+      if (!ok2) throw new Error('没找到「创建作品」按钮，请在设置里录制它');
+    }
+    this.emit({ type: 'meta', text: '已提交新建作品' });
+
+    // 等跳到作品页（路由里出现 /book/）或页面上出现书名
+    const started = Date.now();
+    let landed = false;
+    while (Date.now() - started < (opts.timeoutMs || 20000)) {
+      if (opts.isAborted && opts.isAborted()) break;
+      const path = await this.cdp.eval('location.pathname').catch(() => '');
+      if (/\/book\//.test(String(path))) { landed = true; break; }
+      await sleep(500);
+    }
+    if (!landed) {
+      const hasTitle = await this.cdp.eval('(function(){ return document.body && document.body.innerText.indexOf(' + JSON.stringify(String(meta.title || '')) + ') >= 0; })()').catch(() => false);
+      landed = !!hasTitle;
+    }
+    if (!landed) this.emit({ type: 'warn', text: '提交后没检测到进入作品页，请看一眼右侧浏览器' });
+    this.emit({ type: 'book:created', title: meta.title || '', landed: landed });
+    return landed;
   }
 
   async hasEditor() {

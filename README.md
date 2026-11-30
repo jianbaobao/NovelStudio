@@ -10,8 +10,8 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v1.2.6（最新）** | [Moyin-NovelStudio-Setup-1.2.6-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.2.6/Moyin-NovelStudio-Setup-1.2.6-x64.exe) | 安装版（78 MB）：选目录、建快捷方式、可卸载 |
-|  | [Moyin-NovelStudio-Portable-1.2.6.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.2.6/Moyin-NovelStudio-Portable-1.2.6.exe) | 便携版（78 MB）：单文件免安装，首次启动自解压约 30 秒 |
+| **v1.3.0（最新）** | [Moyin-NovelStudio-Setup-1.3.0-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.3.0/Moyin-NovelStudio-Setup-1.3.0-x64.exe) | 安装版（78 MB）：选目录、建快捷方式、可卸载 |
+|  | [Moyin-NovelStudio-Portable-1.3.0.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.3.0/Moyin-NovelStudio-Portable-1.3.0.exe) | 便携版（78 MB）：单文件免安装，首次启动自解压约 30 秒 |
 
 装过一次之后就不必再手动下载了：**应用内置 OTA 升级** —— 点右下角版本号即可检查更新、看更新说明、下载并静默安装。
 
@@ -65,6 +65,7 @@
 - **编码自动识别**：导入时自动嗅探 UTF-8（带/不带 BOM）、UTF-16LE/BE、GB18030/GBK（Windows 上网文 txt 常见编码），并转成统一文本；数据库列表与详情会显示「UTF-8 / GB18030 / UTF-16LE」等编码标签，不用手工转码。
 - **内容去重**：按「换行归一 + 去首尾空白 + sha256」生成内容指纹；同一篇文稿即使换个编码再导入，也会被判为重复——重复项不入库、不重复分段、不动索引，界面提示「重复已跳过」。
 - **BM25 索引**：导入后自动建索引，写作时按题材抽取 4 段最贴近的风格样本喂给模型；数据库是独立窗口，支持全文搜索、重建索引、查看分段、删除素材。
+- **自动新建作品**：首次上架前会在平台后台自动点「新建作品」，把书名、简介、主角、标签填好并创建，再发第一章；建过之后不会重复建。
 - **可中断的任务**：点「停止」会立刻 abort 当前请求（HTTP 流 + 打字循环同时中断），不再是"点了没反应"；4 秒内没停下按钮会变成「强制结束」，卡死时也有兜底。
 - **实时 token 统计**：写作时面板实时显示「输出 tokens / tok/s / 缓存命中% / 输入 tokens」，每章结束时把真实用量写进章节记录；服务商返回 usage 时用真实值（DeepSeek 的 `prompt_cache_hit_tokens`、Anthropic 的 `cache_read_input_tokens`），否则按字符估算并标注。
 - **发布前体检**：章节页「发布前体检」一键扫描——红线词/风险词分级、手机号微信号网址、标点异常、复制粘贴的重复段落、字数与标题长度，点问题可直接跳到正文位置。

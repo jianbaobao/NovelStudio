@@ -156,10 +156,39 @@ class JobRunner extends EventEmitter {
       return { chapters: list.map(c => ({ index: c.index, words: c.words })) };
     }
 
+    if (job.type === 'book') {
+      this.update(job, { stage: '新建作品', percent: 5 });
+      const drv = await this.deps.getDriver(spec.projectId, spec.platform, onEvent);
+      const p0 = projects.get(spec.projectId);
+      const meta = {
+        title: p0.meta.title || p0.name,
+        synopsis: p0.meta.synopsis || p0.direction || '',
+        protagonist: p0.meta.protagonist,
+        tags: p0.meta.tags || [],
+      };
+      onEvent({ type: 'phase', phase: 'book', text: '开始新建《' + meta.title + '》并填写基本信息…' });
+      const landed = await drv.createBook(meta, { isAborted: () => job.cancelRequested || signal.aborted });
+      projects.update(spec.projectId, { meta: Object.assign({}, p0.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed }) });
+      this.update(job, { stage: landed ? '作品已创建' : '已提交，等待确认', percent: 100 });
+      return { created: true, landed: landed, title: meta.title };
+    }
+
     if (job.type === 'publish') {
       this.update(job, { stage: '准备发布', percent: 2 });
       const drv = await this.deps.getDriver(spec.projectId, spec.platform, onEvent);
       const fresh = projects.get(spec.projectId);
+      if (spec.createBook !== false && !(fresh.meta && fresh.meta.platformCreatedAt)) {
+        check();
+        const meta1 = {
+          title: fresh.meta.title || fresh.name,
+          synopsis: fresh.meta.synopsis || fresh.direction || '',
+          protagonist: fresh.meta.protagonist,
+          tags: fresh.meta.tags || [],
+        };
+        onEvent({ type: 'phase', phase: 'book', text: '首次发布前先新建《' + meta1.title + '》' });
+        const landed1 = await drv.createBook(meta1, { isAborted: () => job.cancelRequested || signal.aborted });
+        projects.update(spec.projectId, { meta: Object.assign({}, fresh.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed1 }) });
+      }
       let pending = fresh.chapters.filter(c => c.content && c.status !== 'published');
       if (spec.onlyIndex) pending = pending.filter(c => c.index === spec.onlyIndex);
       pending = pending.slice(0, spec.chaptersPerRun || 99);
@@ -178,6 +207,23 @@ class JobRunner extends EventEmitter {
     }
     let written = 0, published = 0;
     let drv = null;
+
+    // 自动新建作品并填基本信息（只在平台侧还没建过时做一次）
+    if (spec.createBook !== false && !(project.meta && project.meta.platformCreatedAt)) {
+      check();
+      const fresh0 = projects.get(spec.projectId);
+      const d0 = await this.deps.getDriver(spec.projectId, spec.platform, onEvent);
+      const meta0 = {
+        title: fresh0.meta.title || fresh0.name,
+        synopsis: fresh0.meta.synopsis || fresh0.direction || '',
+        protagonist: fresh0.meta.protagonist,
+        tags: fresh0.meta.tags || [],
+      };
+      onEvent({ type: 'phase', phase: 'book', text: '在平台后台新建《' + meta0.title + '》并填写基本信息…' });
+      const landed0 = await d0.createBook(meta0, { isAborted: () => job.cancelRequested || signal.aborted });
+      projects.update(spec.projectId, { meta: Object.assign({}, fresh0.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed0 }) });
+      drv = d0;
+    }
     while (written < total) {
       check();
       const n = Math.min(batch, total - written);
