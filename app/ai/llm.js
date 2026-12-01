@@ -62,7 +62,9 @@ function normalizeUsage(u, fallback) {
     const prompt = u.prompt_tokens || (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
     const completion = u.completion_tokens || u.output_tokens || 0;
     if (prompt || completion) {
-      out.promptTokens = prompt || 0;
+      // 有些网关只回 completion_tokens，prompt 用估算补上，避免面板显示「输入 0」
+      out.promptTokens = prompt || fb.promptTokens || 0;
+      out.estimated = !prompt;
       out.completionTokens = completion || 0;
       out.cacheHit = hit;
       out.cacheMiss = miss || Math.max(0, (prompt || 0) - hit);
@@ -244,11 +246,13 @@ class AI {
           if (!finished && now - lastEmit < 200) return;
           lastEmit = now;
           const out = approxTokens(text);
-          const secs = ((finished ? now : (firstAt || now)) - t0) / 1000;
+          // 之前用「首字时间」当分母，导致刚出字时 tps 上千甚至上万（109080 tok/s 就是这来的）
+          const secs = Math.max(0.3, (now - t0) / 1000);
           onProgress({
             chars: text.length,
             tokens: out,
-            tps: secs > 0 ? Math.round((out / secs) * 10) / 10 : 0,
+            tps: Math.round((out / secs) * 10) / 10,
+            promptTokens: approxTokens(system) + approxTokens(user),
             elapsedMs: now - t0,
             estimated: true,
           });
@@ -293,7 +297,7 @@ class AI {
           completionTokens: approxTokens(text),
         });
         this.lastUsage.ms = elapsedMs;
-        this.lastUsage.tps = elapsedMs > 0 ? Math.round((this.lastUsage.completionTokens / (elapsedMs / 1000)) * 10) / 10 : 0;
+        this.lastUsage.tps = Math.round((this.lastUsage.completionTokens / Math.max(0.3, elapsedMs / 1000)) * 10) / 10;
         this.lastUsage.cacheHitRate = this.lastUsage.promptTokens
           ? Math.round((this.lastUsage.cacheHit / this.lastUsage.promptTokens) * 1000) / 10
           : 0;
