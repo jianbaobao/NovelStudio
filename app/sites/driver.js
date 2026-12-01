@@ -195,7 +195,6 @@ class SiteDriver {
       // 番茄书名只允许 中英文/数字/，：！？【】，且最多 15 字（超了或含非法字符会红框报错）
       ['bookName', String(meta.title || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9，：！？【】]/g, '').slice(0, 14)],
       ['synopsis', String(meta.synopsis || '').slice(0, 500)],  // 限制 50~500 字
-      ['tags', (meta.tags || []).join(',')],
     ];
     const report = [];
     let filledTotal = 0;
@@ -243,6 +242,20 @@ class SiteDriver {
         }
       }
     } catch (e) {}
+
+    // 目标读者必须先选（男频/女频），标签列表才会加载出来
+    const gender = this.guessGender(meta);
+    if (gender) {
+      const hit = await clickByText(this.cdp, ['^' + gender + '$'], { maxLen: 4 }).catch(function () { return ''; });
+      if (hit) {
+        this.emit({ type: 'meta', text: '已选择目标读者：' + gender });
+        report.push('目标读者:' + gender);
+        filledTotal++;
+        await sleep(1000);
+      } else {
+        this.emit({ type: 'warn', text: '没找到「' + gender + '」选项，标签可能选不出来' });
+      }
+    }
 
     // 番茄的「阅读标签 / 内容标签」是 arco-select：按顺序点第 1、2 个下拉再选选项
     const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean).map(String);
@@ -515,6 +528,15 @@ class SiteDriver {
       return 'hovered-no-item';
     }
     return 'no-card';
+  }
+
+  /** 推断目标读者：题材/标签里出现女频词就是女频，其余按男频 */
+  guessGender(meta) {
+    if (!meta) return '';
+    if (meta.targetReader === '男频' || meta.targetReader === '女频') return meta.targetReader;
+    const text = [meta.genre, meta.subGenre, meta.category].concat(meta.tags || []).filter(Boolean).join(' ');
+    if (/言情|古言|现言|仙侠言情|甜宠|虐恋|宫斗|宅斗|婚恋|总裁|青梅|校园|青春|女性|大女主|种田|团宠|真假千金/.test(text)) return '女频';
+    return '男频';
   }
 
   /** 读回某个字段当前的值（只在配置了选择器时可读，用于校验是否真的填进去了） */

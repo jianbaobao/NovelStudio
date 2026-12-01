@@ -167,7 +167,29 @@ class JobRunner extends EventEmitter {
         tags: p0.meta.tags || [],
       };
       onEvent({ type: 'phase', phase: 'book', text: '开始新建《' + meta.title + '》并填写基本信息…' });
-      const landed = await drv.createBook(meta, { isAborted: () => job.cancelRequested || signal.aborted, dryRun: !!spec.dryRun });
+      let landed = false;
+      try {
+        landed = await drv.createBook(meta, { isAborted: () => job.cancelRequested || signal.aborted, dryRun: !!spec.dryRun });
+      } catch (e) {
+        onEvent({ type: 'warn', text: '规则流程失败：' + e.message });
+      }
+      // 规则流程没搞定 → 交给 AI 操作员根据页面实际情况自己点
+      if (!landed && !spec.dryRun && spec.useAgent !== false) {
+        const { PageAgent } = require('../sites/agent.js');
+        onEvent({ type: 'phase', phase: 'book', text: 'AI 操作员接手：根据页面结构自动完成创建' });
+        const agent = new PageAgent({ ai: this.deps.ai, driver: drv, emit: (e) => onEvent(e) });
+        const goal = [
+          '在作者后台创建一本新书并提交成功。',
+          '书名：' + (meta.title || ''),
+          '简介：' + String(meta.synopsis || '').slice(0, 120),
+          '主角名：' + ((meta.protagonist && meta.protagonist.name) || ''),
+          '阅读标签/内容标签：' + [meta.genre].concat(meta.tags || []).filter(Boolean).join('/'),
+          '注意：必须先选中男频或女频，标签下拉才有选项；最后点「立即创建」。',
+        ].join(' ');
+        const res = await agent.run(goal, spec.agentSteps || 14);
+        landed = !!res.ok;
+        if (!landed) onEvent({ type: 'warn', text: 'AI 操作员未完成：' + (res.note || '') });
+      }
       projects.update(spec.projectId, { meta: Object.assign({}, p0.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed }) });
       this.update(job, { stage: landed ? '作品已创建' : '已提交，等待确认', percent: 100 });
       return { created: true, landed: landed, title: meta.title };

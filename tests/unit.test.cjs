@@ -2206,6 +2206,42 @@ it('log()：超过 800 条自动淘汰最旧的', function () {
 });
 
 
+suite('sites/driver.js · 目标读者推断');
+
+it('guessGender()：女频题材判为女频，其余为男频', function () {
+  const { SiteDriver } = req('sites/driver.js');
+  const d = new SiteDriver({ cdp: {}, site: {}, cfg: {}, settings: { get: (k, x) => x } });
+  assert.equal(d.guessGender({ genre: '都市悬疑', tags: ['刑侦', '连环案'] }), '男频', '悬疑→男频');
+  assert.equal(d.guessGender({ genre: '古代言情', tags: ['宫斗'] }), '女频', '言情→女频');
+  assert.equal(d.guessGender({ genre: '现代', tags: ['甜宠'] }), '女频', '甜宠→女频');
+  assert.equal(d.guessGender({ genre: '玄幻', targetReader: '女频' }), '女频', '显式指定优先');
+  assert.equal(d.guessGender(null), '', '空值安全');
+});
+
+
+suite('sites/agent.js · AI 操作员');
+
+const { parseAction } = req('sites/agent.js');
+
+it('parseAction()：从带解释的回复里抠出 JSON 动作', function () {
+  const a = parseAction('好的，我下一步：{"action":"click","text":"立即创建"} 然后就完成了');
+  assert.equal(a.action, 'click');
+  assert.equal(a.text, '立即创建');
+});
+
+it('parseAction()：非法回复安全降级为 fail', function () {
+  assert.equal(parseAction('我不知道怎么做').action, 'fail');
+  assert.equal(parseAction('{"noaction":1}').action, 'fail');
+  assert.equal(parseAction('').action, 'fail');
+});
+
+it('parseAction()：select / type / done 都能解析', function () {
+  assert.equal(parseAction('{"action":"select","label":"阅读标签","option":"都市"}').option, '都市');
+  assert.equal(parseAction('{"action":"type","label":"书本名称","value":"夜行"}').value, '夜行');
+  assert.equal(parseAction('{"action":"done"}').action, 'done');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
