@@ -427,6 +427,50 @@ class SiteDriver {
     } catch (e) { return ''; }
   }
 
+  /**
+   * 进入「已存在的那个作品」的章节管理页。
+   * 番茄的章节编辑器在具体作品下，必须先按书名点进去，否则「新建章节」永远找不到。
+   */
+  async openBook(meta, opts) {
+    opts = opts || {};
+    const title = String(meta && meta.title || '').trim();
+    if (!title) return false;
+    const base = this.base();
+    const candidates = ['/main/writer/book-manage', this.cfg.workbenchPath || '/'];
+    for (const p of candidates) {
+      this.emit({ type: 'phase', phase: 'book', text: '打开作品列表，查找《' + title + '》' });
+      await this.go(base + p);
+      await sleep(1200);
+      // 1) 先按书名点卡片标题
+      let clicked = await clickByText(this.cdp, [title.slice(0, 8)], { maxLen: 30 }).catch(function () { return ''; });
+      if (!clicked) {
+        // 2) 退而求其次：点「作品管理」再找
+        const nav = await clickByText(this.cdp, ['作品管理', '我的作品', '作品列表'], { maxLen: 8 }).catch(function () { return ''; });
+        if (nav) {
+          await sleep(1500);
+          clicked = await clickByText(this.cdp, [title.slice(0, 8)], { maxLen: 30 }).catch(function () { return ''; });
+        }
+      }
+      if (!clicked) continue;
+      this.emit({ type: 'meta', text: '已点击作品「' + clicked + '」' });
+      await sleep(1800);
+      const href = await this.cdp.eval('location.href').catch(() => '');
+      this.emit({ type: 'meta', text: '当前页面：' + String(href).replace(base, '') });
+      // 3) 作品页里再点「写新章节 / 章节管理」入口（如果有）
+      if (!/chapter/.test(String(href))) {
+        const go = await clickByText(this.cdp, ['章节管理', '新建章节', '写新章节', '立即创作', '去创作', '继续创作'], { maxLen: 8 }).catch(function () { return ''; });
+        if (go) { this.emit({ type: 'meta', text: '进入章节管理（' + go + '）' }); await sleep(1500); }
+      }
+      const has = await this.hasEditor();
+      if (has) { this.emit({ type: 'meta', text: '已在《' + title + '》的编辑页' }); return true; }
+      // 4) 有的站点作品页直接给「新建章节」按钮，交给 ensureChapterEditor
+      const btn = await locate(this.cdp, 'newChapterBtn', this.sel('newChapterBtn')).catch(() => null);
+      if (btn && btn.ok) { this.emit({ type: 'meta', text: '已进入作品页（可新建章节）' }); return true; }
+    }
+    this.emit({ type: 'warn', text: '没能进入《' + title + '》的作品页，请在右侧浏览器确认作品是否存在' });
+    return false;
+  }
+
   /** 读回某个字段当前的值（只在配置了选择器时可读，用于校验是否真的填进去了） */
   async readField(kind) {
     const sel = this.sel(kind);
@@ -450,11 +494,16 @@ class SiteDriver {
     return !!(info && info.ok);
   }
 
-  /** 确保处于章节编辑页 */
+  /** 确保处于章节编辑页；不在作品页时给出可执行的提示，而不是无脑重试 */
   async ensureChapterEditor(index) {
     if (await this.hasEditor()) return true;
-    const doc = await clickButton(this.cdp, 'newChapterBtn', this.sel('newChapterBtn'), 8000).catch(() => null);
-    if (!doc) throw new Error('未找到「新建章节」入口');
+    const doc = await clickButton(this.cdp, 'newChapterBtn', this.sel('newChapterBtn'), 6000).catch(() => null);
+    if (!doc) {
+      const href = String(await this.cdp.eval('location.href').catch(() => ''));
+      const onList = /book-manage|\/main\/writer\/?$/.test(href) || /作品管理/.test(await this.cdp.eval('(document.body?document.body.innerText:"").slice(0,200)').catch(() => ''));
+      if (onList) throw new Error('当前在作品列表页，还没进入具体作品（请在「作品管理」里点进这本书，或让程序自动进入）');
+      throw new Error('未找到「新建章节」入口（不在章节编辑页）');
+    }
     this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' });
     await sleep(800);
     return this.hasEditor();

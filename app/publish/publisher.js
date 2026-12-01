@@ -31,11 +31,24 @@ class Publisher {
     let doneChars = 0;
     const started = Date.now();
 
-    // 1. 作品信息
+    // 0. 先进入这本书的章节页（番茄的编辑器挂在具体作品下，不进作品就找不到「新建章节」）
+    if (typeof driver.openBook === 'function') {
+      const entered = await driver.openBook(project.meta, { isAborted: () => signal && signal.aborted }).catch((e) => {
+        emit({ type: 'warn', text: '进入作品失败：' + e.message });
+        return false;
+      });
+      if (!entered && typeof driver.hasEditor === 'function') {
+        const has = await driver.hasEditor().catch(() => false);
+        if (!has) emit({ type: 'warn', text: '不在作品页，后续「新建章节」可能失败' });
+      }
+    }
+
+    // 1. 作品信息（只有建书页才有这些字段；作品页上找不到属于正常，静默跳过）
     if (pub.fillBookMeta && p.fillMeta) {
-      emit({ type: 'phase', phase: 'meta', text: '正在填写作品信息（书名 / 简介 / 主角 / 标签）' });
+      emit({ type: 'phase', phase: 'meta', text: '检查作品信息（不存在则跳过）' });
       try {
-        await driver.fillBookMeta(project.meta, emit);
+        const filled = await driver.fillBookMeta(project.meta, emit, { submit: false });
+        if (!filled) emit({ type: 'meta', text: '当前页没有作品信息字段，跳过（正常）' });
       } catch (e) {
         emit({ type: 'warn', text: '作品信息填写失败：' + e.message });
         if (pub.stopOnError) throw e;
