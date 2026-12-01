@@ -221,8 +221,9 @@ class SiteDriver {
     // 番茄专属：主角名是「两个 5 字输入框」；阅读标签/内容标签是下拉框，必须点选
     try {
       const p = meta.protagonist || {};
+      // 番茄：一个输入框就是「一个名字」，只填主角名，不拼身份
       const nm = String(p.name || '').slice(0, 5);
-      const idn = String(p.identity || '').slice(0, 5);
+      const idn = String(p.altName || '').slice(0, 5);   // 只有真给了第二个名字才填
       if (nm) {
         const n = await this.cdp.eval('(function(n, i){' +
           'var ins=[];var all=document.querySelectorAll("input");' +

@@ -300,6 +300,28 @@ async function startJob(spec) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+/** 实时日志：一条一行，自动滚到底，最多保留 300 行 */
+const JOB_LOG_MAX = 300;
+function appendJobLog(text, level) {
+  const box = $('#jobLog');
+  if (!box || !text) return;
+  const empty = box.querySelector('.job-log-empty');
+  if (empty) empty.remove();
+  const row = document.createElement('div');
+  row.className = 'job-log-line ' + (level || 'info');
+  const t = new Date();
+  const hh = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') + ':' + String(t.getSeconds()).padStart(2, '0');
+  const time = document.createElement('time');
+  time.textContent = hh;
+  const span = document.createElement('span');
+  span.textContent = String(text);
+  row.appendChild(time);
+  row.appendChild(span);
+  box.appendChild(row);
+  while (box.children.length > JOB_LOG_MAX) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
 function fmtNum(n) {
   const v = Number(n) || 0;
   if (v >= 1000000) return (v / 1000000).toFixed(2) + 'M';
@@ -400,6 +422,8 @@ function onJobEvent(evt) {
     refreshProject();
   } else if (e.type === 'usage:done') {
     addSessionUsage(e.usage);
+  } else if (e.type === 'meta' || e.type === 'phase' || e.type === 'warn' || e.type === 'error') {
+    appendJobLog(e.text, e.type === 'warn' ? 'warn' : (e.type === 'error' ? 'error' : (e.type === 'meta' ? 'step' : 'info')));
   } else if (e.type === 'typing') {
     $('#jobEta').textContent = '第' + e.index + '章 ' + e.percent.toFixed(0) + '% · 预计剩余 ' + Math.max(1, Math.round(e.etaMs / 1000)) + 's';
   } else if (e.type === 'need-login') {
@@ -1247,6 +1271,14 @@ function bind() {
   $('#btnBrowserToggle').onclick = () => { setBrowserOpen(!document.body.classList.contains('browser-open')); };
 
   $('#btnPlan').onclick = () => startJob(jobPayload('plan', { outlineCount: 12 }));
+  const btnLogCopy = $('#jobLogCopy');
+  if (btnLogCopy) btnLogCopy.onclick = async () => {
+    const box = $('#jobLog');
+    const text = Array.prototype.map.call(box.querySelectorAll('.job-log-line'), (r) => r.textContent).join(String.fromCharCode(10));
+    try { await navigator.clipboard.writeText(text); toast('日志已复制', 'ok'); } catch (e) { toast('复制失败：' + e.message, 'err'); }
+  };
+  const btnLogClear = $('#jobLogClear');
+  if (btnLogClear) btnLogClear.onclick = () => { const box = $('#jobLog'); box.innerHTML = '<div class="job-log-empty">日志已清空</div>'; };
   $('#btnCreateBook').onclick = () => { setBrowserOpen(true); startJob(jobPayload('book')); };
   $('#btnWriteOnly').onclick = () => startJob(jobPayload('write'));
   $('#btnAutopilot').onclick = () => { setBrowserOpen(true); startJob(jobPayload('autopilot')); };

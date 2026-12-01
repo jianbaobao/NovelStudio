@@ -81,7 +81,7 @@ class JobRunner extends EventEmitter {
 
   log(job, text, level) {
     job.logs.push({ t: Date.now(), text: text, level: level || 'info' });
-    if (job.logs.length > 400) job.logs.shift();
+    if (job.logs.length > 800) job.logs.shift();
     this.emit('update', this.serialize(job));
   }
 
@@ -288,6 +288,9 @@ class JobRunner extends EventEmitter {
       job.percent = Math.min(100, e.percent);
     } else if (e.type === 'phase') {
       job.stage = e.text;
+      job.logs.push({ t: Date.now(), text: e.text, level: 'info' });
+    } else if (e.type === 'meta') {
+      job.logs.push({ t: Date.now(), text: e.text, level: 'step' });
     } else if (e.type === 'error') {
       job.logs.push({ t: Date.now(), text: '错误：' + e.text, level: 'error' });
     } else if (e.type === 'warn') {

@@ -2178,6 +2178,34 @@ it('buildTemplate()：点击回调缺少依赖时不抛错', function () {
 });
 
 
+suite('jobs/runner.js · 实时日志');
+
+it('handleEvent()：phase 与 meta 都会进日志，meta 标记为 step', function () {
+  const { JobRunner } = req('jobs/runner.js');
+  const runner = new JobRunner({});
+  const job = { id: 'j1', logs: [], status: 'running', percent: 0, stage: '', spec: {}, result: null, error: null };
+  runner.jobs.set(job.id, job);
+  runner.handleEvent(job, { type: 'phase', phase: 'book', text: '打开作者后台，准备新建作品…' });
+  runner.handleEvent(job, { type: 'meta', text: '已点击「创建新书」' });
+  runner.handleEvent(job, { type: 'warn', text: '书名读回不一致' });
+  assert.equal(job.logs.length, 3, '三条都进了日志');
+  assert.equal(job.logs[0].level, 'info', 'phase 记为 info');
+  assert.equal(job.logs[1].level, 'step', 'meta 记为 step');
+  assert.equal(job.logs[2].level, 'warn', 'warn 保留');
+  assert.equal(job.stage, '打开作者后台，准备新建作品…', '阶段同步到 stage');
+});
+
+it('log()：超过 800 条自动淘汰最旧的', function () {
+  const { JobRunner } = req('jobs/runner.js');
+  const runner = new JobRunner({});
+  const job = { id: 'j2', logs: [], status: 'running', percent: 0, stage: '', spec: {}, result: null, error: null };
+  runner.jobs.set(job.id, job);
+  for (let i = 0; i < 900; i++) runner.log(job, 'line ' + i, 'info');
+  assert.equal(job.logs.length, 800, '上限 800');
+  assert.equal(job.logs[job.logs.length - 1].text, 'line 899', '保留最新的');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
