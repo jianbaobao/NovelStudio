@@ -1281,6 +1281,29 @@ function bind() {
   };
   const btnLogClear = $('#jobLogClear');
   if (btnLogClear) btnLogClear.onclick = () => { const box = $('#jobLog'); box.innerHTML = '<div class="job-log-empty">日志已清空</div>'; };
+  const recBtn = $('#btnMacroRec');
+  const stopBtn = $('#btnMacroStop');
+  if (recBtn) recBtn.onclick = async () => {
+    try {
+      const r = await invoke('macro:start');
+      recBtn.hidden = true; stopBtn.hidden = false;
+      toast('开始录制（' + (r.site || '') + '）：请手动走一遍，完成后点「停止录制」');
+    } catch (e) { toast('录制失败：' + e.message, 'err'); }
+  };
+  if (stopBtn) stopBtn.onclick = async () => {
+    try {
+      const r = await invoke('macro:stop');
+      stopBtn.hidden = true; recBtn.hidden = false;
+      toast('已保存 ' + r.steps + ' 步到 ' + r.file, 'ok');
+    } catch (e) { toast('保存失败：' + e.message, 'err'); }
+  };
+  const runBtn = $('#btnMacroRun');
+  if (runBtn) runBtn.onclick = async () => {
+    try {
+      const r = await invoke('macro:run');
+      toast('回放：' + r.ok + '/' + r.steps + ' 步成功', r.ok === r.steps ? 'ok' : 'err');
+    } catch (e) { toast('回放失败：' + e.message, 'err'); }
+  };
   $('#btnCreateBook').onclick = () => { setBrowserOpen(true); startJob(jobPayload('book')); };
   $('#btnWriteOnly').onclick = () => startJob(jobPayload('write'));
   $('#btnAutopilot').onclick = () => { setBrowserOpen(true); startJob(jobPayload('autopilot')); };

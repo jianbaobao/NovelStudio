@@ -391,6 +391,55 @@ function registerIpc() {
     return { file: jsonFile, shot: shot, href: wc.getURL(), fields: dump.fields.length, clicks: dump.clicks.length, ocrLines: Array.isArray(ocr) ? ocr.length : 0 };
   });
 
+  // —— 录制 / 回放上传流程（不再靠猜选择器）——
+  let macroRec = null;
+  handle('macro:start', async () => {
+    const tab = browser.active && browser.active();
+    if (!tab) throw new Error('没有打开的浏览器标签');
+    const macro = require('../sites/macro.js');
+    await macro.startRecording(tab.view.webContents);
+    macroRec = { site: tab.site, at: Date.now() };
+    return { ok: true, site: tab.site };
+  });
+  handle('macro:stop', async () => {
+    const tab = browser.active && browser.active();
+    if (!tab) throw new Error('没有打开的浏览器标签');
+    const macro = require('../sites/macro.js');
+    const events = await macro.stopRecording(tab.view.webContents);
+    const steps = macro.compress(events);
+    const site = (macroRec && macroRec.site) || tab.site || 'custom';
+    const dir = path.join(ctx.dir, 'macros');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, site + '.json');
+    fs.writeFileSync(file, JSON.stringify({ site: site, at: Date.now(), steps: steps }, null, 2));
+    macroRec = null;
+    return { file: file, steps: steps.length };
+  });
+  handle('macro:info', () => {
+    const dir = path.join(ctx.dir, 'macros');
+    const out = [];
+    try {
+      fs.readdirSync(dir).forEach(function (f) {
+        if (!f.endsWith('.json')) return;
+        const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        out.push({ file: path.join(dir, f), site: j.site, steps: (j.steps || []).length, at: j.at });
+      });
+    } catch (e) {}
+    return out;
+  });
+  handle('macro:run', async (payload) => {
+    const tab = browser.active && browser.active();
+    if (!tab) throw new Error('没有打开的浏览器标签');
+    const macro = require('../sites/macro.js');
+    const site = (payload && payload.site) || tab.site || 'custom';
+    const file = path.join(ctx.dir, 'macros', site + '.json');
+    if (!fs.existsSync(file)) throw new Error('还没有录制过这个平台的流程');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const out = [];
+    const res = await macro.replay(tab.view.webContents, j.steps, function (e) { out.push(e); send('job:event', { jobId: 'macro', event: e }); });
+    return { steps: res.total, ok: res.ok, log: out.slice(-10) };
+  });
+
   handle('db:list', () => ctx.training.list());
   handle('db:stats', () => ctx.training.ensureIndexManifest());
   handle('db:import', async () => {
