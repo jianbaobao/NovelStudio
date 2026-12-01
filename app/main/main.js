@@ -533,6 +533,16 @@ app.whenReady().then(async () => {
     }).catch(function (e) { console.log('ANALYZE_ERR ' + ((e && e.stack) || e)); setTimeout(function () { app.exit(2); }, 200); });
     return;
   }
+  // 中文应用菜单（Electron 默认是 File/Edit/View/Window/Help）
+  try {
+    require('./menu.js').installChineseMenu({
+      openStudio: () => { try { mainWindow.webContents.send('menu:command', 'new-project'); mainWindow.focus(); } catch (e) {} },
+      openDataDir: () => { try { shell.openPath(ctx.dir); } catch (e) {} },
+      backup: () => { try { mainWindow.webContents.send('menu:command', 'backup'); } catch (e) {} },
+      checkUpdate: () => { try { mainWindow.webContents.send('menu:command', 'check-update'); } catch (e) {} },
+      openManual: () => { try { shell.openExternal('https://github.com/jianbaobao/NovelStudio#readme'); } catch (e) {} },
+    });
+  } catch (e) { /* 菜单失败不影响主流程 */ }
   ensureMock().catch(() => {});
   if (process.argv.some((a) => a === '--e2e' || a === '--e2e-picker')) {
     const os = require('os');

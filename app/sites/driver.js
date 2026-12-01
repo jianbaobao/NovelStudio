@@ -126,9 +126,15 @@ class SiteDriver {
 
   async createBook(meta, opts) {
     opts = opts || {};
+    const deadline = Date.now() + (opts.totalTimeoutMs || 180000);
+    const guard = (stage) => {
+      if (Date.now() > deadline) throw new Error('新建作品整体超时（3 分钟），卡在：' + stage);
+      if (opts.isAborted && opts.isAborted()) throw new Error('任务已取消');
+    };
     const url = this.base() + (this.cfg.workbenchPath || '/');
     this.emit({ type: 'phase', phase: 'book', text: '打开作者后台，准备新建作品…' });
     await this.go(url);
+    guard('打开工作台');
     await this.waitCaptcha(opts);
 
     // 1) 已经有表单（部分站点把新建表单直接放在工作台上）就直接填
@@ -149,6 +155,7 @@ class SiteDriver {
       if (bySel || clickedText) {
         this.emit({ type: 'meta', text: '已点击「' + (clickedText || '新建作品入口') + '」' });
         await sleep(1200);
+        guard('点击创建入口');
         await this.waitCaptcha(opts);   // 点入口后常弹滑块
       }
     }
@@ -163,6 +170,7 @@ class SiteDriver {
         formOk = await waitLocate(this.cdp, 'bookName', this.sel('bookName'), 12000).catch(() => null);
       }
     }
+    guard('等待建书表单');
     if (!formOk || !formOk.ok) {
       // DOM 完全找不到表单：切视觉模式（截图 + 系统 OCR + 坐标点击）
       this.emit({ type: 'warn', text: 'DOM 里找不到建书表单，改用视觉识别（截图 OCR）重试…' });
@@ -233,7 +241,11 @@ class SiteDriver {
   async visionCreateBook(meta, opts) {
     opts = opts || {};
     const wc = this.cdp.wc;
+    const started = Date.now();
+    if (opts.deadlineLeft === undefined) opts.deadlineLeft = 120000;
+    this.emit({ type: 'meta', text: '视觉模式：开始截屏识别（最多 ' + Math.round(opts.deadlineLeft / 1000) + ' 秒）' });
     const entry = await vision.visionClick(wc, ['创建新书', '新建小说', '创建作品', '新建作品', '开始创作', '创建新作品'], { afterMs: 1500 });
+    if (Date.now() - started > opts.deadlineLeft) { this.emit({ type: 'warn', text: '视觉模式超时' }); return false; }
     if (!entry) { this.emit({ type: 'warn', text: '视觉模式：屏幕上没找到「创建新书/新建作品」入口' }); return false; }
     this.emit({ type: 'meta', text: '视觉模式：已点击「' + entry.text + '」' });
     await sleep(1500);

@@ -1447,6 +1447,20 @@ async function boot() {
   window.api.on('browser:state', onBrowserState);
   window.api.on('log:line', (l) => { $('#statusText').textContent = '[' + l.scope + '] ' + l.msg; });
   window.api.on('db:changed', () => renderDbStats());
+  // 中文菜单命令：按按钮文案找到对应入口，复用界面上的逻辑
+  window.api.on('menu:command', (cmd) => {
+    const all = Array.prototype.slice.call(document.querySelectorAll('button'));
+    const pick = (txt) => all.find((b) => (b.textContent || '').trim().indexOf(txt) >= 0);
+    if (cmd === 'new-project') {
+      const b = pick('新建作品') || pick('新建');
+      if (b) b.click();
+    } else if (cmd === 'check-update') {
+      const b = pick('检查更新') || pick('更新');
+      if (b) b.click(); else toast('当前已是最新版本', 'ok');
+    } else if (cmd === 'backup') {
+      if (state.project) invoke('project:export', state.project.id).then(() => toast('备份已导出', 'ok')).catch((e) => toast('导出失败：' + e.message, 'err'));
+    }
+  });
   window.api.on('settings:changed', (s) => {
     if (!s) return;
     state.settings = s;

@@ -2142,6 +2142,42 @@ it('ease()：首尾单调，中点为 0.5', function () {
 });
 
 
+suite('main/menu.js · 中文菜单');
+
+const MENU = req('main/menu.js');
+
+it('buildTemplate()：顶层菜单全中文，且不再出现 File/Edit/View/Window/Help', function () {
+  const t = MENU.buildTemplate({});
+  const labels = t.map((m) => m.label);
+  assert.deepEqual(labels, ['文件', '编辑', '视图', '窗口', '帮助'], '顶层菜单为中文');
+  const all = JSON.stringify(t);
+  ['"File"', '"Edit"', '"View"', '"Window"', '"Help"'].forEach((en) => {
+    assert.equal(all.indexOf(en), -1, '不含英文项 ' + en);
+  });
+});
+
+it('buildTemplate()：子项都有中文 label，且保留必要 role', function () {
+  const t = MENU.buildTemplate({});
+  const flat = [];
+  t.forEach((m) => (m.submenu || []).forEach((s) => flat.push(s)));
+  const items = flat.filter((s) => s.type !== 'separator');
+  assert.ok(items.length >= 12, '至少 12 个菜单项，实际 ' + items.length);
+  items.forEach((s) => assert.ok(s.label && /[\u4e00-\u9fa5]/.test(s.label), '中文 label：' + JSON.stringify(s.label)));
+  const roles = items.map((s) => s.role).filter(Boolean);
+  ['undo', 'copy', 'paste', 'reload', 'toggleDevTools', 'minimize', 'quit'].forEach((r) => {
+    assert.ok(roles.indexOf(r) >= 0, '保留 role ' + r);
+  });
+});
+
+it('buildTemplate()：点击回调缺少依赖时不抛错', function () {
+  const t = MENU.buildTemplate({});
+  const help = t.find((m) => m.label === '帮助');
+  const update = help.submenu.find((s) => s.label === '检查更新');
+  update.click();
+  assert.ok(true, '空 deps 下点击不崩');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
