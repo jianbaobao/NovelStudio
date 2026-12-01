@@ -463,8 +463,33 @@ class SiteDriver {
       // 0) 先在作品卡片里点「章节管理 / 作品相关」，比点标题更可靠
       const cardHit = await this.enterBookCard(title).catch(function () { return ''; });
       if (cardHit === 'chapter-manage' || cardHit === 'go-write' || cardHit === 'opened-menu') {
-        this.emit({ type: 'meta', text: '已从作品卡片进入章节管理' });
-        return true;
+        await sleep(1500);
+        const nowHref = String(await this.cdp.eval('location.href').catch(() => ''));
+        const moved = !/book-manage|\/main\/writer\/?$/.test(nowHref);
+        const hasEd = await this.hasEditor().catch(() => false);
+        this.emit({ type: 'meta', text: '点击结果：' + (moved ? '已跳转 ' : '未跳转 ') + nowHref.replace(base, '') });
+        if (hasEd) { this.emit({ type: 'meta', text: '已在《' + title + '》的编辑页' }); return true; }
+        if (moved) return true;   // 到了作品页/章节页，交给后续找「新建章节」
+        this.emit({ type: 'warn', text: '点了卡片按钮但页面没跳转，改用「读作品链接直接跳转」' });
+      }
+      // 0.5) 直接从卡片里揪出作品链接，跳过去（最稳，绕开所有悬停/弹层）
+      const href2 = await this.cdp.eval('(function(title){' +
+        'var as=document.querySelectorAll("a[href]");' +
+        'for(var i=0;i<as.length;i++){var a=as[i];var h=a.getAttribute("href")||"";' +
+        'if(!/writer\/(book|chapter)|\/book\/|chapter-manage|book-manage\/[a-z0-9]/i.test(h))continue;' +
+        'var card=a.closest("[class*=card],[class*=item],[class*=book]")||a.parentElement;' +
+        'if(card&&(card.textContent||"").indexOf(title)>=0)return h;}' +
+        'return "";})(' + JSON.stringify(title) + ')').catch(function () { return ''; });
+      if (href2) {
+        const abs = /^https?:/.test(href2) ? href2 : (base + (href2.startsWith('/') ? href2 : '/' + href2));
+        this.emit({ type: 'meta', text: '按作品链接跳转：' + abs.replace(base, '') });
+        await this.go(abs);
+        await sleep(1500);
+        const hasEd2 = await this.hasEditor().catch(() => false);
+        if (hasEd2) { this.emit({ type: 'meta', text: '已进入《' + title + '》编辑页' }); return true; }
+        const go2 = await clickByText(this.cdp, ['章节管理', '新建章节', '写新章节', '继续创作'], { maxLen: 8 }).catch(function () { return ''; });
+        if (go2) { this.emit({ type: 'meta', text: '作品页内点击「' + go2 + '」' }); await sleep(1600); }
+        if (await this.hasEditor().catch(() => false)) return true;
       }
       // 1) 再按书名点卡片标题
       let clicked = await clickByText(this.cdp, [title.slice(0, 8)], { maxLen: 30 }).catch(function () { return ''; });
