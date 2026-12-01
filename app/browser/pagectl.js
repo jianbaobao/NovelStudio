@@ -34,7 +34,7 @@ const PAGE_FIND = [
   '    var H = {',
   '      content: { sel: ["textarea", "[contenteditable=\\"\\"]", "[contenteditable=\\"true\\"]", ".ProseMirror", ".ql-editor", "[role=textbox]"], kw: ["正文", "内容", "章节内容", "小说内容"], need: ["正文", "内容"] },',
   '      chapterTitle: { sel: ["input[type=text]", "input:not([type])", "textarea"], kw: ["章节名", "章节标题", "章名", "标题", "章节"], need: ["标题", "章名"] },',
-  '      bookName: { sel: ["input[type=text]", "input:not([type])"], kw: ["书名", "作品名", "作品名称", "小说名"], need: ["书名", "作品"] },',
+  '      bookName: { sel: ["input[type=text]", "input:not([type])"], kw: ["书名", "作品名", "作品名称", "小说名", "书本名称", "作品名字"], need: ["书名", "作品", "小说"] },',
   '      synopsis: { sel: ["textarea", "input[type=text]", "[contenteditable=\\"\\"]"], kw: ["简介", "介绍", "描述", "文案", "内容简介"], need: ["简介", "介绍", "描述"] },',
   '      protagonist: { sel: ["input[type=text]", "input:not([type])"], kw: ["主角", "主人公", "人物", "角色"], need: ["主角", "人物", "角色"] },',
   '      tags: { sel: ["input[type=text]", "input:not([type])"], kw: ["标签", "分类", "题材"], need: ["标签"] }',

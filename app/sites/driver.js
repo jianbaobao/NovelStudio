@@ -132,6 +132,13 @@ class SiteDriver {
       if (opts.isAborted && opts.isAborted()) throw new Error('任务已取消');
     };
     const url = this.base() + (this.cfg.workbenchPath || '/');
+    // 书名必须是「书名」，不能把题材（方向）当书名填进去
+    const title = String(meta.title || '').trim();
+    const dir = String(meta.direction || '').trim();
+    if (!title) throw new Error('作品还没有书名，请先点「生成设定与大纲」，再新建作品');
+    if (dir && (title === dir || dir.indexOf(title) >= 0 || title.indexOf(dir) >= 0)) {
+      throw new Error('书名被题材占位了（当前「' + title + '」）。请先点「生成设定与大纲」拿到正式书名，再新建作品');
+    }
     this.emit({ type: 'phase', phase: 'book', text: '打开作者后台，准备新建作品…' });
     await this.go(url);
     guard('打开工作台');
@@ -182,40 +189,84 @@ class SiteDriver {
       throw new Error('新建作品表单没有出现（已尝试 DOM 选择器 + 视觉 OCR 两种方式）');
     }
 
-    // 4) 自适应填表：番茄这类后台常是「多步向导」，一步只问一两个字段。
-    //    每轮都尝试填能看到字段，再点「下一步/创建/提交」，最多 4 轮。
-    const NEXT = ['^下一步$', '^继续$', '^创建作品$', '^确认创建$', '^立即创建$', '^创建$', '^提交$', '^确定$', '^完成$', '^去创作$'];
+    // 4) 填表：一次性填完并逐项读回校验。
+    //    旧版会循环 4 轮重复填，结果「填完简介页面重开」→ 又被填一遍，看起来像无限重新开始。
+    const fields = [
+      ['bookName', String(meta.title || '').slice(0, 15)],      // 番茄「书本名称」限 15 字
+      ['synopsis', String(meta.synopsis || '').slice(0, 500)],  // 限制 50~500 字
+      ['tags', (meta.tags || []).join(',')],
+    ];
+    const report = [];
     let filledTotal = 0;
-    let lastAction = '';
-    for (let round = 1; round <= 4; round++) {
-      const before = await this.countMetaFields();
-      if (before > 0) {
-        const n = await this.fillBookMeta(meta, this.emit, { submit: false });
-        filledTotal += n;
-        this.emit({ type: 'meta', text: '第 ' + round + ' 步：填写了 ' + n + ' 个字段' });
+    for (const f of fields) {
+      const value = (f[1] || '').toString();
+      if (!value) continue;
+      const current = await this.readField(f[0]);
+      if (current && current.trim() === value.trim()) { report.push(f[0] + ':已存在'); filledTotal++; continue; }
+      try {
+        guard('填写' + f[0]);
+        await typeInto(this.cdp, f[0], this.sel(f[0]), value, { fast: true, clear: true, focusDelayMs: 120 });
+        await sleep(260);
+        const after = await this.readField(f[0]);
+        const head = value.slice(0, Math.min(6, value.length));
+        const okNow = !after || after.indexOf(head) >= 0;
+        report.push(f[0] + ':' + (okNow ? 'ok' : '不一致'));
+        if (okNow) filledTotal++;
+        else this.emit({ type: 'warn', text: f[0] + ' 读回不一致（页面显示：' + String(after).slice(0, 20) + '）' });
+      } catch (e) {
+        report.push(f[0] + ':失败');
+        this.emit({ type: 'warn', text: '填写 ' + f[0] + ' 失败：' + e.message });
       }
-      // 已经跳进作品页就不用再点
-      const path0 = await this.cdp.eval('location.pathname').catch(() => '');
-      if (/\/book\//.test(String(path0))) break;
-
-      let ok = await clickButton(this.cdp, 'createSubmit', this.sel('createSubmit'), 2500).catch(() => false);
-      if (!ok) ok = await clickButton(this.cdp, 'submitBook', this.sel('submitBook'), 1500).catch(() => false);
-      if (!ok) {
-        const t = await clickByText(this.cdp, NEXT, { maxLen: 10 });
-        ok = !!t;
-        lastAction = t || lastAction;
-        if (t) this.emit({ type: 'meta', text: '已点击「' + t + '」' });
-      }
-      await sleep(1600);
-      const path1 = await this.cdp.eval('location.pathname').catch(() => '');
-      if (/\/book\//.test(String(path1))) break;
-      // 这一轮既没字段也没按钮可点，就没法继续了
-      const after = await this.countMetaFields();
-      if (!ok && after === 0 && before === 0) break;
     }
-    if (!filledTotal && !lastAction) throw new Error('创建页上一个可填字段/按钮都没找到，请在设置里录制「书名」或把该页截图发给开发者');
-    this.emit({ type: 'meta', text: '已提交新建作品（共填 ' + filledTotal + ' 个字段）' });
+    // 番茄专属：主角名是「两个 5 字输入框」；阅读标签/内容标签是下拉框，必须点选
+    try {
+      const p = meta.protagonist || {};
+      const nm = String(p.name || '').slice(0, 5);
+      const idn = String(p.identity || '').slice(0, 5);
+      if (nm) {
+        const n = await this.cdp.eval('(function(n, i){' +
+          'var ins=[];var all=document.querySelectorAll("input");' +
+          'for(var k=0;k<all.length;k++){var ph=all[k].getAttribute("placeholder")||"";if(/主角名/.test(ph))ins.push(all[k]);}' +
+          'function set(el, v){ if(!el) return; el.focus(); try{ el.select&&el.select(); }catch(e){} el.value=v; el.dispatchEvent(new Event("input",{bubbles:true})); el.dispatchEvent(new Event("change",{bubbles:true})); }' +
+          'set(ins[0], n); if(i) set(ins[1], i); return ins.length;' +
+          '})(' + JSON.stringify(nm) + ',' + JSON.stringify(idn) + ')').catch(function () { return 0; });
+        if (n) { report.push('主角名:填了 ' + n + ' 个框'); filledTotal++; }
+        else if (p.name) {
+          // 不是两框结构（其他站点）：退回普通输入框
+          try {
+            await typeInto(this.cdp, 'protagonist', this.sel('protagonist'), String(p.name), { fast: true, clear: true, focusDelayMs: 120 });
+            report.push('主角:ok');
+            filledTotal++;
+          } catch (e) { /* 没有该字段就算了 */ }
+        }
+      }
+    } catch (e) {}
 
+    const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean);
+    for (const lbl of ['阅读标签', '内容标签']) {
+      const picked = await this.selectByLabel(lbl, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
+      this.emit({ type: 'meta', text: '下拉「' + lbl + '」：' + (picked.ok ? '已选 ' + picked.picked : '未选中（' + picked.reason + '）') });
+      if (picked.ok) filledTotal++;
+    }
+
+    this.emit({ type: 'meta', text: '填表结果：' + report.join('，') });
+    if (!filledTotal) throw new Error('建书表单一个字段都没填上（可能页面结构变了，请在设置里录制「书名」）');
+
+    // 5) 只提交一次：页面重置不再自动重填，避免看起来「一直重新开始」
+    guard('提交建书表单');
+    let submitted = false;
+    const btnKinds = ['createSubmit', 'submitBook'];
+    for (const kind of btnKinds) {
+      if (await clickButton(this.cdp, kind, this.sel(kind), 2500).catch(() => false)) { submitted = true; break; }
+    }
+    if (!submitted) {
+      const t = await clickByText(this.cdp, ['^下一步$', '^创建作品$', '^创建新书$', '^确认创建$', '^立即创建$', '^提交$', '^完成$'], { maxLen: 10 });
+      submitted = !!t;
+      if (t) this.emit({ type: 'meta', text: '已点击「' + t + '」' });
+    }
+    if (!submitted) throw new Error('没找到「创建作品」按钮，请在设置里录制它');
+    this.emit({ type: 'meta', text: '已提交建书表单（共填 ' + filledTotal + ' 个字段）' });
+    await sleep(2500);
     // 5) 等跳到作品页（路由里出现 /book/）或页面上出现书名
     const started = Date.now();
     let landed = false;
@@ -276,6 +327,41 @@ class SiteDriver {
     const landed = /\/book\//.test(String(path2)) || (await vision.visionHas(wc, [meta.title]).catch(() => false));
     this.emit({ type: 'book:created', title: meta.title || '', landed: !!landed, mode: 'vision', filled: filled });
     return !!landed;
+  }
+
+  /**
+   * 点开「某个标签」所在行的下拉框，并选中包含给定关键词的选项。
+   * 番茄的「阅读标签 / 内容标签」是 arco-select（div 不是 input），必须走点选。
+   */
+  async selectByLabel(labelText, values, opts) {
+    opts = opts || {};
+    const open = await this.cdp.eval('(function(label){' +
+      'var all=document.querySelectorAll("label,div,span");var anchor=null;' +
+      'for(var i=0;i<all.length;i++){var el=all[i];if(el.children.length>1)continue;var t=(el.textContent||"").trim();if(t===label){anchor=el;break;}}' +
+      'if(!anchor)return "no-label";' +
+      'var row=anchor.closest("[class*=form-item],[class*=item],tr")||anchor.parentElement;' +
+      'var trigger=row.querySelector("[class*=select],[class*=Select]");' +
+      'if(!trigger)return "no-select";' +
+      'trigger.click();return "opened";' +
+      '})(' + JSON.stringify(labelText) + ')').catch(function () { return 'error'; });
+    if (open !== 'opened') return { ok: false, reason: open };
+    await sleep(700);
+    const picked = await this.cdp.eval('(function(vals){' +
+      'var opts=document.querySelectorAll("[class*=select-option],[class*=Select-option],[role=option],li[class*=option]");' +
+      'var list=[];for(var i=0;i<opts.length;i++){var t=(opts[i].textContent||"").trim();if(t)list.push(t);}' +
+      'for(var k=0;k<vals.length;k++){for(var j=0;j<opts.length;j++){var tx=(opts[j].textContent||"").trim();if(tx.indexOf(vals[k])>=0){opts[j].click();return tx;}}}' +
+      'if(opts.length&&vals.length===0){opts[0].click();return (opts[0].textContent||"").trim();}' +
+      'return "";' +
+      '})(' + JSON.stringify(values || []) + ')').catch(function () { return ''; });
+    await sleep(500);
+    return { ok: !!picked, picked: picked };
+  }
+
+  /** 读回某个字段当前的值（只在配置了选择器时可读，用于校验是否真的填进去了） */
+  async readField(kind) {
+    const sel = this.sel(kind);
+    if (!sel) return '';
+    return this.cdp.eval('(function(s){ var el = document.querySelector(s); if (!el) return ""; return String(el.value === undefined ? el.textContent : el.value); })(' + JSON.stringify(sel) + ')').catch(function () { return ''; });
   }
 
   /** 当前页面上能识别到的作品信息字段数量（用于判断是不是建书表单） */
