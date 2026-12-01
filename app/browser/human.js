@@ -56,4 +56,16 @@ async function hasChallenge(wc, timeoutMs) {
   return Array.isArray(hit) ? hit : [];
 }
 
-module.exports = { humanClick, hasChallenge, challengeScript, ease };
+/** 把鼠标移到目标位置（只移动、不点击），用于悬停展开菜单 */
+async function humanHover(wc, x, y) {
+  const steps = 10;
+  for (let i = 1; i <= steps; i++) {
+    const t = ease(i / steps);
+    wc.sendInputEvent({ type: 'mouseMove', x: Math.round(x * t), y: Math.round(y * t) });
+    await sleep(10 + Math.random() * 12);
+  }
+  wc.sendInputEvent({ type: 'mouseMove', x: Math.round(x), y: Math.round(y) });
+  await sleep(120);
+}
+
+module.exports = { humanClick, humanHover, hasChallenge, challengeScript, ease };
