@@ -2115,6 +2115,33 @@ it('normalizeLines()：按设备像素比换算成 CSS 坐标', function () {
 });
 
 
+suite('browser/human.js · 拟人化与安全验证');
+
+const HUMAN = req('browser/human.js');
+
+it('challengeScript()：脚本可解析，包含关键词与选择器', function () {
+  const s = HUMAN.challengeScript();
+  assert.ok(s.indexOf('安全验证') >= 0, '含关键词');
+  assert.ok(s.indexOf('captcha') >= 0, '含 captcha 选择器');
+  const fn = new Function('return ' + s);
+  assert.ok(typeof fn === 'function', '脚本可解析');
+});
+
+it('hasChallenge()：页面命中时返回命中项，异常时返回空数组', async function () {
+  const wc = { executeJavaScript: async function () { return ['拖动滑块']; } };
+  const hit = await HUMAN.hasChallenge(wc);
+  assert.deepEqual(hit, ['拖动滑块'], '返回命中列表');
+  const bad = { executeJavaScript: function () { return Promise.reject(new Error('boom')); } };
+  assert.deepEqual(await HUMAN.hasChallenge(bad), [], '失败时安全返回空');
+});
+
+it('ease()：首尾单调，中点为 0.5', function () {
+  assert.equal(HUMAN.ease(0.5), 0.5, '中点为 0.5');
+  assert.ok(HUMAN.ease(0.25) < 0.25, '前半段慢起');
+  assert.ok(HUMAN.ease(0.75) > 0.75, '后半段收尾');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

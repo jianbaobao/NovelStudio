@@ -2,6 +2,7 @@
 const { sleep, truncate } = require('../util/core.js');
 const { locate, waitLocate, clickLocated, typeInto, clickButton, waitText, clickByText } = require('../browser/pagectl.js');
 const vision = require('../browser/vision.js');
+const human = require('../browser/human.js');
 
 class SiteDriver {
   constructor(opts) {
@@ -98,11 +99,37 @@ class SiteDriver {
    * 自动新建作品：进工作台 → 点「新建作品」→ 填基本信息 → 提交 → 等到作品页
    * 全流程走页面元素定位；入口按钮找不到时，如果当前页已有表单（有些站是内嵌表单）会直接继续。
    */
+  /**
+   * 检测反爬/安全验证（番茄这类站点带 secsdk、TTGCaptcha 滑块）。
+   * 命中时暂停并提示用户手动完成，验证消失后自动继续。
+   */
+  async waitCaptcha(opts) {
+    opts = opts || {};
+    const wc = this.cdp.wc;
+    const hit = await human.hasChallenge(wc);
+    if (!hit.length) return true;
+    this.emit({ type: 'need-captcha', text: '检测到安全验证（' + hit[0] + '）：请在内置浏览器里手动完成验证，程序会等待并自动继续…' });
+    const start = Date.now();
+    const limit = opts.captchaTimeoutMs || 180000;
+    while (Date.now() - start < limit) {
+      if (opts.isAborted && opts.isAborted()) return false;
+      await sleep(1500);
+      const left = await human.hasChallenge(wc);
+      if (!left.length) {
+        this.emit({ type: 'login-ok', text: '验证已通过，继续执行' });
+        await sleep(800);
+        return true;
+      }
+    }
+    throw new Error('等待安全验证超时（' + Math.round(limit / 1000) + ' 秒），请完成验证后重试');
+  }
+
   async createBook(meta, opts) {
     opts = opts || {};
     const url = this.base() + (this.cfg.workbenchPath || '/');
     this.emit({ type: 'phase', phase: 'book', text: '打开作者后台，准备新建作品…' });
     await this.go(url);
+    await this.waitCaptcha(opts);
 
     // 1) 已经有表单（部分站点把新建表单直接放在工作台上）就直接填
     let formOk = await locate(this.cdp, 'bookName', this.sel('bookName')).catch(() => null);
@@ -122,6 +149,7 @@ class SiteDriver {
       if (bySel || clickedText) {
         this.emit({ type: 'meta', text: '已点击「' + (clickedText || '新建作品入口') + '」' });
         await sleep(1200);
+        await this.waitCaptcha(opts);   // 点入口后常弹滑块
       }
     }
 

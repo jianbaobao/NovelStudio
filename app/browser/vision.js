@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { sleep } = require('../util/core.js');
+const { humanClick } = require('./human.js');
 
 const OCR_PS1 = path.join(__dirname, '..', 'debug', 'ocr.ps1');
 
@@ -66,12 +67,9 @@ async function ocrPage(wc, opts) {
   return { lines: normalizeLines(res.lines, scale), scale: scale, file: png, lang: res.lang };
 }
 
-function clickPoint(wc, x, y) {
-  const px = Math.round(x);
-  const py = Math.round(y);
-  wc.sendInputEvent({ type: 'mouseMove', x: px, y: py });
-  wc.sendInputEvent({ type: 'mouseDown', x: px, y: py, button: 'left', clickCount: 1 });
-  wc.sendInputEvent({ type: 'mouseUp', x: px, y: py, button: 'left', clickCount: 1 });
+async function clickPoint(wc, x, y) {
+  // 拟人化：分步移动 + 抖动，降低被风控判定为脚本的概率
+  await humanClick(wc, x, y);
 }
 
 /** 按文案在页面上视觉查找并点击；返回命中行或 null */
@@ -82,7 +80,7 @@ async function visionClick(wc, patterns, opts) {
   if (!hit) return null;
   const dx = opts.dx || 0;
   const dy = opts.dy || 0;
-  clickPoint(wc, hit.cx + dx, hit.cy + dy);
+  await clickPoint(wc, hit.cx + dx, hit.cy + dy);
   await sleep(opts.afterMs || 500);
   return hit;
 }
@@ -94,7 +92,7 @@ async function visionFill(wc, patterns, value, opts) {
   const hit = findLine(page.lines, patterns);
   if (!hit) return false;
   // 标签右侧 40~220px 通常是输入框；纵向取标签中线
-  clickPoint(wc, hit.x + hit.w + (opts.gap || 60), hit.cy);
+  await clickPoint(wc, hit.x + hit.w + (opts.gap || 60), hit.cy);
   await sleep(220);
   if (opts.clear !== false) {
     try { wc.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] }); } catch (e) {}
