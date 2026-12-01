@@ -1391,6 +1391,14 @@ function bind() {
   $('#btnBack').onclick = () => invoke('browser:back');
   $('#btnFwd').onclick = () => invoke('browser:forward');
   $('#btnReload').onclick = () => invoke('browser:reload');
+  const btnAnalyze = $('#btnAnalyze');
+  if (btnAnalyze) btnAnalyze.onclick = async function () {
+    try {
+      const r = await invoke('browser:analyze');
+      toast('已导出页面结构：' + r.fields + ' 个字段 / ' + r.clicks + ' 个可点元素', 'ok');
+      await invoke('app:openPath', r.file);
+    } catch (e) { toast('分析失败：' + e.message, 'err'); }
+  };
   $('#btnCloseBrowser').onclick = () => setBrowserOpen(false);
   const scrim = $('#browserScrim');
   if (scrim) scrim.onclick = () => setBrowserOpen(false);

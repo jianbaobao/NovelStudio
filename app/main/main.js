@@ -357,6 +357,32 @@ function registerIpc() {
       .then(() => broadcast('db:progress', { done: true }))
       .catch((e) => ctx.logger.warn('db', '索引重建失败：' + e.message));
   };
+  // —— 页面分析：把当前浏览器页面的可交互元素 dump 成 JSON + 截图，便于适配新平台 ——
+  handle('browser:analyze', async () => {
+    const tab = browser.active && browser.active();
+    if (!tab) throw new Error('没有打开的浏览器标签');
+    const wc = tab.view.webContents;
+    const { DUMP_SCRIPT } = require('../debug/dump.js');
+    const dump = await wc.executeJavaScript(DUMP_SCRIPT);
+    const dir = path.join(ctx.dir, 'probe');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const jsonFile = path.join(dir, 'page-' + stamp + '.json');
+    fs.writeFileSync(jsonFile, JSON.stringify({
+      at: new Date().toISOString(),
+      site: tab.site,
+      url: wc.getURL(),
+      dump: dump,
+    }, null, 2));
+    let shot = '';
+    try {
+      const img = await wc.capturePage();
+      shot = path.join(dir, 'page-' + stamp + '.png');
+      fs.writeFileSync(shot, img.toPNG());
+    } catch (e) {}
+    return { file: jsonFile, shot: shot, href: wc.getURL(), fields: dump.fields.length, clicks: dump.clicks.length };
+  });
+
   handle('db:list', () => ctx.training.list());
   handle('db:stats', () => ctx.training.ensureIndexManifest());
   handle('db:import', async () => {
@@ -489,6 +515,16 @@ app.whenReady().then(async () => {
   bootstrap();
   registerIpc();
   createMainWindow();
+  // 一次性页面分析（走 e2e 已验证的启动路径，避免自定义 CLI 开关被 Chromium 吞掉）
+  // 用法：NS_ANALYZE_URL=https://... electron . --e2e-picker
+  if (process.env.NS_ANALYZE_URL) {
+    require('../../tests/analyze.cjs').runAnalyze({
+      app: app, ctx: ctx, browser: browser,
+      url: process.env.NS_ANALYZE_URL,
+      site: process.env.NS_ANALYZE_SITE || 'fanqie',
+    }).catch(function (e) { console.log('ANALYZE_ERR ' + ((e && e.stack) || e)); setTimeout(function () { app.exit(2); }, 200); });
+    return;
+  }
   ensureMock().catch(() => {});
   if (process.argv.some((a) => a === '--e2e' || a === '--e2e-picker')) {
     const os = require('os');

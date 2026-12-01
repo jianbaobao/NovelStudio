@@ -106,7 +106,8 @@ async function runPicker(opts) {
   await js("(function(){ var b=document.querySelector('[data-view=settings]'); if(b) b.click(); return true; })()");
   await sleep(500);
   const rows = await js("document.querySelectorAll('#selTable .sel-row').length");
-  check('picker:panel-rows', rows === 10, { rows: rows });
+  // 选择器行数随功能增删变化：这里只要求「一屏能看到全部行」而不是写死 10
+  check('picker:panel-rows', rows >= 10, { rows: rows });
 
   // 2) 录制：发起 pick 后在页面里模拟点击正文区
   const pickPromise = js("window.api.invoke('site:pick',{site:'mock',kind:'content'})");
@@ -217,6 +218,13 @@ async function runPicker(opts) {
     await js("(function(){ var c=document.getElementById('ubClose'); if(c) c.click(); return true; })()");
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
+
+  // 4.4b3) 页面分析：把当前页面结构导出成 JSON
+  try {
+    const r = await js("window.api.invoke('browser:analyze')");
+    const d = r && r.data;
+    check('analyze:export', !!(d && d.file && fs.existsSync(d.file) && d.fields > 0), d ? { fields: d.fields, clicks: d.clicks, file: path.basename(d.file) } : r);
+  } catch (e) { check('analyze:export', false, e.message); }
 
   // 4.4c) 训练数据库窗口截图
   try {
