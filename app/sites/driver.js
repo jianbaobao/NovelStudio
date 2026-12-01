@@ -136,24 +136,44 @@ class SiteDriver {
     }
     if (!formOk || !formOk.ok) {
       this.emit({ type: 'warn', text: '没找到新建作品的表单。请确认作者后台已登录，或在设置里录制「新建作品入口 / 书名」' });
-      throw new Error('新建作品表单没有出现（已尝试按文案点击「创建作品/新建作品/开始创作」）');
+      throw new Error('新建作品表单没有出现（已尝试按文案点击入口）');
     }
 
-    const filled = await this.fillBookMeta(meta, this.emit, { submit: false });
-    if (!filled) throw new Error('作品信息一个字段都没填上');
-    await sleep(400);
+    // 4) 自适应填表：番茄这类后台常是「多步向导」，一步只问一两个字段。
+    //    每轮都尝试填能看到字段，再点「下一步/创建/提交」，最多 4 轮。
+    const NEXT = ['^下一步$', '^继续$', '^创建作品$', '^确认创建$', '^立即创建$', '^创建$', '^提交$', '^确定$', '^完成$', '^去创作$'];
+    let filledTotal = 0;
+    let lastAction = '';
+    for (let round = 1; round <= 4; round++) {
+      const before = await this.countMetaFields();
+      if (before > 0) {
+        const n = await this.fillBookMeta(meta, this.emit, { submit: false });
+        filledTotal += n;
+        this.emit({ type: 'meta', text: '第 ' + round + ' 步：填写了 ' + n + ' 个字段' });
+      }
+      // 已经跳进作品页就不用再点
+      const path0 = await this.cdp.eval('location.pathname').catch(() => '');
+      if (/\/book\//.test(String(path0))) break;
 
-    let ok = await clickButton(this.cdp, 'createSubmit', this.sel('createSubmit'), 5000).catch(() => false);
-    if (!ok) ok = await clickButton(this.cdp, 'submitBook', this.sel('submitBook'), 2500).catch(() => false);
-    if (!ok) {
-      const t = await clickByText(this.cdp, ['^创建作品$', '^确认创建$', '^立即创建$', '^创建$', '^下一步$', '^确定$'], { maxLen: 10 });
-      ok = !!t;
-      if (t) this.emit({ type: 'meta', text: '已点击「' + t + '」' });
+      let ok = await clickButton(this.cdp, 'createSubmit', this.sel('createSubmit'), 2500).catch(() => false);
+      if (!ok) ok = await clickButton(this.cdp, 'submitBook', this.sel('submitBook'), 1500).catch(() => false);
+      if (!ok) {
+        const t = await clickByText(this.cdp, NEXT, { maxLen: 10 });
+        ok = !!t;
+        lastAction = t || lastAction;
+        if (t) this.emit({ type: 'meta', text: '已点击「' + t + '」' });
+      }
+      await sleep(1600);
+      const path1 = await this.cdp.eval('location.pathname').catch(() => '');
+      if (/\/book\//.test(String(path1))) break;
+      // 这一轮既没字段也没按钮可点，就没法继续了
+      const after = await this.countMetaFields();
+      if (!ok && after === 0 && before === 0) break;
     }
-    if (!ok) throw new Error('没找到「创建作品」按钮，请在设置里录制它');
-    this.emit({ type: 'meta', text: '已提交新建作品' });
+    if (!filledTotal && !lastAction) throw new Error('创建页上一个可填字段/按钮都没找到，请在设置里录制「书名」或把该页截图发给开发者');
+    this.emit({ type: 'meta', text: '已提交新建作品（共填 ' + filledTotal + ' 个字段）' });
 
-    // 等跳到作品页（路由里出现 /book/）或页面上出现书名
+    // 5) 等跳到作品页（路由里出现 /book/）或页面上出现书名
     const started = Date.now();
     let landed = false;
     while (Date.now() - started < (opts.timeoutMs || 20000)) {
@@ -166,9 +186,20 @@ class SiteDriver {
       const hasTitle = await this.cdp.eval('(function(){ return document.body && document.body.innerText.indexOf(' + JSON.stringify(String(meta.title || '')) + ') >= 0; })()').catch(() => false);
       landed = !!hasTitle;
     }
-    if (!landed) this.emit({ type: 'warn', text: '提交后没检测到进入作品页，请看一眼右侧浏览器' });
+    if (!landed) this.emit({ type: 'warn', text: '提交后没检测到进入作品页，请看一眼右侧浏览器（可能还有必填项没填，比如分类/授权方式）' });
     this.emit({ type: 'book:created', title: meta.title || '', landed: landed });
     return landed;
+  }
+
+  /** 当前页面上能识别到的作品信息字段数量（用于判断是不是建书表单） */
+  async countMetaFields() {
+    let n = 0;
+    const kinds = ['bookName', 'synopsis', 'protagonist', 'tags'];
+    for (const k of kinds) {
+      const info = await locate(this.cdp, k, this.sel(k)).catch(() => null);
+      if (info && info.ok) n++;
+    }
+    return n;
   }
 
   async hasEditor() {
