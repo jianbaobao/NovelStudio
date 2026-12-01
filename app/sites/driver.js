@@ -259,12 +259,18 @@ class SiteDriver {
 
     // 番茄的「阅读标签 / 内容标签」是 arco-select：按顺序点第 1、2 个下拉再选选项
     const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean).map(String);
-    for (let idx = 0; idx < 2; idx++) {
-      const lbl = idx === 0 ? '阅读标签' : '内容标签';
-      let picked = await this.selectByLabel(lbl, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
-      if (!picked.ok) picked = await this.selectByIndex(idx, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
-      this.emit({ type: 'meta', text: '下拉「' + lbl + '」：' + (picked.ok ? '已选 ' + picked.picked : '未选中（' + picked.reason + '）') });
+    // 阅读标签：下拉单选
+    {
+      let picked = await this.selectByLabel('阅读标签', tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
+      if (!picked.ok) picked = await this.selectByIndex(0, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
+      this.emit({ type: 'meta', text: '「阅读标签」：' + (picked.ok ? '已选 ' + picked.picked : '未选中（' + picked.reason + '）') });
       if (picked.ok) filledTotal++;
+    }
+    // 内容标签：弹窗多选（情节/情感/人设/世界观），按关键词挑最多 4 个
+    {
+      const chips = await this.pickChips('内容标签', tagValues, 4).catch(function (e) { return { ok: false, picked: [], reason: e.message }; });
+      this.emit({ type: 'meta', text: '「内容标签」：' + (chips.ok ? '已选 ' + chips.picked.join('、') : '未选中（' + chips.reason + '）') });
+      if (chips.ok) filledTotal++;
     }
 
     this.emit({ type: 'meta', text: '填表结果：' + report.join('，') });
@@ -528,6 +534,65 @@ class SiteDriver {
       return 'hovered-no-item';
     }
     return 'no-card';
+  }
+
+  /**
+   * 弹窗式多选标签（番茄「内容标签」）：点开 → 在弹层里按关键词选 chips → 点确认。
+   * 规则：情节/人设最多 4 个，情感最多 2 个，世界观最多 1 个；这里按关键词挑，挑不到就点前 2 个。
+   */
+  async pickChips(labelText, candidates, maxPick) {
+    const wc = this.cdp.wc;
+    const human = require('../browser/human.js');
+    // 1) 打开弹窗：点「内容标签」这一行的选择控件
+    const open = await this.cdp.eval('(function(label){' +
+      'var all=document.querySelectorAll("div,span,label");' +
+      'for(var i=0;i<all.length;i++){var el=all[i];if(el.children.length>1)continue;' +
+      'if((el.textContent||"").trim()===label){var row=el.closest("[class*=item],[class*=field]")||el.parentElement;' +
+      'var ctl=row.querySelector("[class*=select],[class*=input],[class*=clickable]")||row; var r=ctl.getBoundingClientRect();' +
+      'if(r.width>10)return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};}}' +
+      'return null;})(' + JSON.stringify(String(labelText)) + ')').catch(function () { return null; });
+    if (!open) return { ok: false, picked: [], reason: '没找到「' + labelText + '」入口' };
+    await human.humanClick(wc, open.x, open.y);
+    await sleep(1200);
+
+    // 2) 读弹层里的 chips
+    const chips = await this.cdp.eval('(function(){' +
+      'var ns=document.querySelectorAll("div,span,li,button");' +
+      'var out=[];' +
+      'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length)continue;' +
+      'var t=(el.textContent||"").replace(/\\s+/g," ").trim();' +
+      'if(!t||t.length>6)continue;var r=el.getBoundingClientRect();' +
+      'if(r.width<20||r.height<16)continue;out.push(t);}' +
+      'return out.slice(0,120);})()').catch(function () { return []; });
+    if (!chips.length) return { ok: false, picked: [], reason: '弹窗里没有可选项' };
+
+    const want = [];
+    for (const c of (candidates || [])) {
+      for (const chip of chips) {
+        if (chip.indexOf(String(c).slice(0, 4)) >= 0 && want.indexOf(chip) < 0) want.push(chip);
+      }
+    }
+    const limit = maxPick || 4;
+    const pick = (want.length ? want : chips.slice(0, 2)).slice(0, limit);
+
+    // 3) 逐个点选（真实鼠标）
+    const picked = [];
+    for (const name of pick) {
+      const pos = await this.cdp.eval('(function(name){var ns=document.querySelectorAll("div,span,li,button");' +
+        'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length)continue;' +
+        'var t=(el.textContent||"").replace(/\\s+/g," ").trim();if(t!==name)continue;' +
+        'var r=el.getBoundingClientRect();if(r.width<20||r.height<16)continue;' +
+        'return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};}return null;})(' + JSON.stringify(name) + ')').catch(function () { return null; });
+      if (!pos) continue;
+      await human.humanClick(wc, pos.x, pos.y);
+      picked.push(name);
+      await sleep(320);
+    }
+
+    // 4) 确认
+    const conf = await clickByText(this.cdp, ['^确认$', '^确定$'], { maxLen: 4 }).catch(function () { return ''; });
+    await sleep(800);
+    return { ok: picked.length > 0, picked: picked, reason: conf ? '' : '没找到确认按钮' };
   }
 
   /** 推断目标读者：题材/标签里出现女频词就是女频，其余按男频 */
