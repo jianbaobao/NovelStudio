@@ -56,6 +56,7 @@ const DEFAULTS = {
       baseUrl: 'http://127.0.0.1:7788',
       loginPath: '/login',
       workbenchPath: '/author',
+      createEntry: ['创建作品', '新建作品'],
       selectors: {
         bookName: '#bookName',
         synopsis: '#synopsis',
@@ -70,6 +71,8 @@ const DEFAULTS = {
       baseUrl: 'https://fanqienovel.com',
       loginPath: '/main/writer/',
       workbenchPath: '/main/writer/',
+      // 番茄后台作品列表右上角是「创建新书」（文字链），旧版还有「新建作品」
+      createEntry: ['创建新书', '新建作品', '创建作品', '创建小说', '开始创作', '开新书'],
       selectors: {
         bookName: '',
         synopsis: '',
@@ -90,6 +93,8 @@ const DEFAULTS = {
       baseUrl: 'https://www.qimao.com',
       loginPath: '/author/',
       workbenchPath: '/author/',
+      // 七猫作家中心作品列表右上角是橙色「新建小说」按钮
+      createEntry: ['新建小说', '创建作品', '新建作品', '创建新书', '开始创作'],
       selectors: {
         bookName: '',
         synopsis: '',

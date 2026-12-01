@@ -106,12 +106,17 @@ class SiteDriver {
     // 1) 已经有表单（部分站点把新建表单直接放在工作台上）就直接填
     let formOk = await locate(this.cdp, 'bookName', this.sel('bookName')).catch(() => null);
 
-    // 2) 没有表单：先试录制好的入口选择器，再按文案兜底找「创建作品 / 新建作品 / 开始创作」
+    // 2) 没有表单：先试录制好的入口选择器，再按文案兜底找入口
     if (!formOk || !formOk.ok) {
+      // 有些后台的入口是 target=_blank，会弹新窗口导致后续找不到页面，先就地打开
+      await this.cdp.eval('(function(){ try { var as = document.querySelectorAll("a[target=_blank]"); for (var i=0;i<as.length;i++) as[i].target="_self"; return as.length; } catch(e){ return 0; } })()').catch(() => 0);
       const bySel = await clickButton(this.cdp, 'newBook', this.sel('newBook'), 3000).catch(() => false);
       let clickedText = '';
       if (!bySel) {
-        clickedText = await clickByText(this.cdp, ['创建作品', '新建作品', '创建新作品', '新建小说', '创建书籍', '开始创作', '写新书', '发布新书']);
+        const defaults = ['创建作品', '新建作品', '创建新作品', '新建小说', '创建书籍', '开始创作', '写新书', '发布新书', '创建新书', '开新书', '创建小说'];
+        const custom = Array.isArray(this.cfg.createEntry) ? this.cfg.createEntry : [];
+        const patterns = custom.concat(defaults.filter(function (d) { return custom.indexOf(d) < 0; }));
+        clickedText = await clickByText(this.cdp, patterns);
       }
       if (bySel || clickedText) {
         this.emit({ type: 'meta', text: '已点击「' + (clickedText || '新建作品入口') + '」' });
