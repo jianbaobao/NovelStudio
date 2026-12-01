@@ -441,7 +441,13 @@ class SiteDriver {
       this.emit({ type: 'phase', phase: 'book', text: '打开作品列表，查找《' + title + '》' });
       await this.go(base + p);
       await sleep(1200);
-      // 1) 先按书名点卡片标题
+      // 0) 先在作品卡片里点「章节管理 / 作品相关」，比点标题更可靠
+      const cardHit = await this.enterBookCard(title).catch(function () { return ''; });
+      if (cardHit === 'chapter-manage' || (cardHit === 'opened-menu' && await this.hasEditor())) {
+        this.emit({ type: 'meta', text: '已从作品卡片进入章节管理' });
+        return true;
+      }
+      // 1) 再按书名点卡片标题
       let clicked = await clickByText(this.cdp, [title.slice(0, 8)], { maxLen: 30 }).catch(function () { return ''; });
       if (!clicked) {
         // 2) 退而求其次：点「作品管理」再找
@@ -469,6 +475,21 @@ class SiteDriver {
     }
     this.emit({ type: 'warn', text: '没能进入《' + title + '》的作品页，请在右侧浏览器确认作品是否存在' });
     return false;
+  }
+
+  /**
+   * 在作品卡片上点「章节管理」或「作品相关 → 去写章节」。
+   * 番茄工作台一张卡片区里既有书名也有这两个按钮，必须在同一个卡片内操作，不能全局按文案点。
+   */
+  async enterBookCard(title) {
+    const CARD_FN = "(function (title) {\n  function txt(e) { return (e.textContent || '').replace(/\\s+/g, ' ').trim(); }\n  var all = document.querySelectorAll('div,span,h3,h4,a,section');\n  var card = null;\n  for (var i = 0; i < all.length; i++) {\n    var el = all[i];\n    if (txt(el) === title) {\n      var p = el;\n      for (var k = 0; k < 8 && p; k++) {\n        p = p.parentElement;\n        if (p && /作品相关|章节管理/.test(txt(p))) { card = p; break; }\n      }\n      if (card) break;\n    }\n  }\n  if (!card) return 'no-card';\n  var nodes = card.querySelectorAll('button,div,span,a');\n  for (var j = 0; j < nodes.length; j++) { if (txt(nodes[j]) === '章节管理') { nodes[j].click(); return 'chapter-manage'; } }\n  for (var m = 0; m < nodes.length; m++) { if (txt(nodes[m]) === '作品相关') { nodes[m].click(); return 'opened-menu'; } }\n  return 'no-btn';\n})";
+    const r = await this.cdp.eval('(' + CARD_FN + ')(' + JSON.stringify(String(title)) + ')').catch(function () { return 'error'; });
+    if (r === 'opened-menu') {
+      await sleep(700);
+      const go = await clickByText(this.cdp, ['去写章节', '写新章节', '立即创作', '继续创作'], { maxLen: 10 }).catch(function () { return ''; });
+      if (go) { this.emit({ type: 'meta', text: '已点击「' + go + '」' }); await sleep(1500); }
+    }
+    return r;
   }
 
   /** 读回某个字段当前的值（只在配置了选择器时可读，用于校验是否真的填进去了） */
