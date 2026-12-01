@@ -1,6 +1,7 @@
 'use strict';
 const { sleep, truncate } = require('../util/core.js');
 const { locate, waitLocate, clickLocated, typeInto, clickButton, waitText, clickByText } = require('../browser/pagectl.js');
+const vision = require('../browser/vision.js');
 
 class SiteDriver {
   constructor(opts) {
@@ -135,8 +136,14 @@ class SiteDriver {
       }
     }
     if (!formOk || !formOk.ok) {
-      this.emit({ type: 'warn', text: '没找到新建作品的表单。请确认作者后台已登录，或在设置里录制「新建作品入口 / 书名」' });
-      throw new Error('新建作品表单没有出现（已尝试按文案点击入口）');
+      // DOM 完全找不到表单：切视觉模式（截图 + 系统 OCR + 坐标点击）
+      this.emit({ type: 'warn', text: 'DOM 里找不到建书表单，改用视觉识别（截图 OCR）重试…' });
+      const okVision = await this.visionCreateBook(meta, opts).catch((e) => {
+        this.emit({ type: 'warn', text: '视觉模式失败：' + e.message });
+        return false;
+      });
+      if (okVision) return true;
+      throw new Error('新建作品表单没有出现（已尝试 DOM 选择器 + 视觉 OCR 两种方式）');
     }
 
     // 4) 自适应填表：番茄这类后台常是「多步向导」，一步只问一两个字段。
@@ -189,6 +196,46 @@ class SiteDriver {
     if (!landed) this.emit({ type: 'warn', text: '提交后没检测到进入作品页，请看一眼右侧浏览器（可能还有必填项没填，比如分类/授权方式）' });
     this.emit({ type: 'book:created', title: meta.title || '', landed: landed });
     return landed;
+  }
+
+  /**
+   * 视觉模式建书：截图 → OCR → 按文案点入口 / 点标签旁边的输入框 / 点下一步。
+   * 不依赖任何 CSS 选择器，适合 canvas 渲染或类名加密的后台。
+   */
+  async visionCreateBook(meta, opts) {
+    opts = opts || {};
+    const wc = this.cdp.wc;
+    const entry = await vision.visionClick(wc, ['创建新书', '新建小说', '创建作品', '新建作品', '开始创作', '创建新作品'], { afterMs: 1500 });
+    if (!entry) { this.emit({ type: 'warn', text: '视觉模式：屏幕上没找到「创建新书/新建作品」入口' }); return false; }
+    this.emit({ type: 'meta', text: '视觉模式：已点击「' + entry.text + '」' });
+    await sleep(1500);
+
+    const fields = [
+      [['书名', '作品名', '作品名称', '小说名'], meta.title],
+      [['简介', '作品简介', '介绍', '文案'], meta.synopsis],
+      [['主角', '主人公', '人物'], meta.protagonist && meta.protagonist.name ? (meta.protagonist.name + '｜' + (meta.protagonist.identity || '')) : ''],
+      [['标签'], (meta.tags || []).join(',')],
+    ];
+    let filled = 0;
+    for (const f of fields) {
+      const value = (f[1] || '').toString();
+      if (!value) continue;
+      const ok = await vision.visionFill(wc, f[0], value).catch(() => false);
+      if (ok) { filled++; this.emit({ type: 'meta', text: '视觉模式：已填 ' + f[0][0] }); }
+      await sleep(300);
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const next = await vision.visionClick(wc, ['^下一步$', '^创建作品$', '^创建新书$', '^确认创建$', '^提交$', '^完成$', '^确定$', '^立即创建$'], { afterMs: 1800 });
+      if (!next) break;
+      this.emit({ type: 'meta', text: '视觉模式：已点击「' + next.text + '」' });
+      const path = await this.cdp.eval('location.pathname').catch(() => '');
+      if (/\/book\//.test(String(path))) break;
+    }
+    const path2 = await this.cdp.eval('location.pathname').catch(() => '');
+    const landed = /\/book\//.test(String(path2)) || (await vision.visionHas(wc, [meta.title]).catch(() => false));
+    this.emit({ type: 'book:created', title: meta.title || '', landed: !!landed, mode: 'vision', filled: filled });
+    return !!landed;
   }
 
   /** 当前页面上能识别到的作品信息字段数量（用于判断是不是建书表单） */

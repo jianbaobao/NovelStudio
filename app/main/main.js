@@ -380,7 +380,15 @@ function registerIpc() {
       shot = path.join(dir, 'page-' + stamp + '.png');
       fs.writeFileSync(shot, img.toPNG());
     } catch (e) {}
-    return { file: jsonFile, shot: shot, href: wc.getURL(), fields: dump.fields.length, clicks: dump.clicks.length };
+    // 再跑一次系统 OCR：DOM 抓不到的东西（canvas/加密类名）靠这个
+    let ocr = null;
+    try {
+      const vision = require('../browser/vision.js');
+      const page = await vision.ocrPage(wc);
+      ocr = page.lines;
+      fs.writeFileSync(jsonFile.replace(/\.json$/, '-ocr.json'), JSON.stringify({ lang: page.lang, scale: page.scale, lines: page.lines }, null, 2));
+    } catch (e) { ocr = { error: e.message }; }
+    return { file: jsonFile, shot: shot, href: wc.getURL(), fields: dump.fields.length, clicks: dump.clicks.length, ocrLines: Array.isArray(ocr) ? ocr.length : 0 };
   });
 
   handle('db:list', () => ctx.training.list());

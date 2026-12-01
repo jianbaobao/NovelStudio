@@ -2083,6 +2083,38 @@ it('clickByText()：cdp 抛错时返回空串而不是崩溃', async function ()
 });
 
 
+suite('browser/vision.js · OCR 视觉兜底');
+
+const VISION = req('browser/vision.js');
+
+it('findLine()：忽略空格差异，命中后给出点击中心点', function () {
+  const lines = [
+    { text: '我 的 小 说', x: 10, y: 10, w: 80, h: 16 },
+    { text: '创建新书', x: 200, y: 20, w: 60, h: 18 },
+  ];
+  const hit = VISION.findLine(lines, ['创建新书']);
+  assert.ok(hit, '命中');
+  assert.equal(hit.cx, 230, '中心 x = 200 + 30');
+  assert.equal(hit.cy, 29, '中心 y = 20 + 9');
+  const spaced = VISION.findLine(lines, ['我的小说']);
+  assert.ok(spaced, '带空格的识别结果也能匹配');
+});
+
+it('findLine()：支持正则与优先级顺序', function () {
+  const lines = [{ text: '新建小说', x: 0, y: 0, w: 40, h: 10 }, { text: '下一步', x: 5, y: 50, w: 30, h: 10 }];
+  assert.equal(VISION.findLine(lines, ['^下一步$']).text, '下一步');
+  assert.equal(VISION.findLine(lines, [/新建/, /下一步/]).text, '新建小说');
+  assert.equal(VISION.findLine(lines, ['不存在的按钮']), null, '找不到返回 null');
+});
+
+it('normalizeLines()：按设备像素比换算成 CSS 坐标', function () {
+  const out = VISION.normalizeLines([{ text: 'a', x: 200, y: 100, w: 40, h: 20 }], 2);
+  assert.equal(out[0].x, 100, 'x 减半');
+  assert.equal(out[0].w, 20, '宽减半');
+  assert.equal(VISION.normalizeLines([{ text: 'a', x: 10, y: 10, w: 4, h: 4 }], 0)[0].x, 10, 'scale=0 时按 1 处理');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
