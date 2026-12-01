@@ -189,14 +189,42 @@ class SiteDriver {
       throw new Error('新建作品表单没有出现（已尝试 DOM 选择器 + 视觉 OCR 两种方式）');
     }
 
-    // 4) 填表：一次性填完并逐项读回校验。
-    //    旧版会循环 4 轮重复填，结果「填完简介页面重开」→ 又被填一遍，看起来像无限重新开始。
-    const fields = [
-      // 番茄书名只允许 中英文/数字/，：！？【】，且最多 15 字（超了或含非法字符会红框报错）
-      ['bookName', String(meta.title || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9，：！？【】]/g, '').slice(0, 14)],
-      ['synopsis', String(meta.synopsis || '').slice(0, 500)],  // 限制 50~500 字
+    // 4) 逐项填 + 读回校验 + 失败重试（状态机，不是一次性脚本）
+    const ff = require('./formfill.js');
+    const gender = this.guessGender(meta);
+    const cleanTitle = String(meta.title || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9，：！？【】]/g, '').slice(0, 15);
+    const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean).map(String);
+    const tasks = [
+      { label: '书本名称', kind: 'type', value: cleanTitle },
+      { label: '作品名称', kind: 'type', value: cleanTitle },
+      { label: '目标读者', kind: 'radio', value: gender },
+      { label: '阅读标签', kind: 'select', value: tagValues },
+      { label: '主角名', kind: 'type', value: (meta.protagonist && meta.protagonist.name) || '' },
+      { label: '作品简介', kind: 'type', value: String(meta.synopsis || '').slice(0, 500) },
     ];
+    const done = {};
     const report = [];
+    for (let round = 0; round < 3; round++) {
+      let acted = 0;
+      for (const t of tasks) {
+        if (done[t.label]) continue;
+        if (!t.value || (Array.isArray(t.value) && !t.value.length)) continue;
+        const row = await ff.readRow(this.cdp, t.label);
+        if (!row.found) continue;
+        let r = { ok: false, why: '' };
+        if (t.kind === 'type') r = await ff.typeField(this, t.label, t.value);
+        else if (t.kind === 'radio') r = await ff.chooseRadio(this, t.label, t.value);
+        else if (t.kind === 'select') r = await ff.chooseSelect(this, t.label, t.value);
+        acted++;
+        if (r.ok) { done[t.label] = true; report.push(t.label + ':' + r.why); }
+        this.emit({ type: 'meta', text: '填「' + t.label + '」→ ' + (r.ok ? 'OK' : '重试') + '（' + r.why + '）' });
+        await sleep(350);
+      }
+      if (Object.keys(done).length >= 3 || !acted) break;
+      await sleep(600);
+    }
+    this.emit({ type: 'meta', text: '填表结果：' + report.join('，') });
+    if (!Object.keys(done).length) throw new Error('一个字段都没填成功，请检查当前页面是否为建书表单');
     let filledTotal = 0;
     for (const f of fields) {
       const value = (f[1] || '').toString();
@@ -218,64 +246,7 @@ class SiteDriver {
         this.emit({ type: 'warn', text: '填写 ' + f[0] + ' 失败：' + e.message });
       }
     }
-    // 番茄专属：主角名是「两个 5 字输入框」；阅读标签/内容标签是下拉框，必须点选
-    try {
-      const p = meta.protagonist || {};
-      // 番茄：一个输入框就是「一个名字」，只填主角名，不拼身份
-      const nm = String(p.name || '').slice(0, 5);
-      const idn = String(p.altName || '').slice(0, 5);   // 只有真给了第二个名字才填
-      if (nm) {
-        const n = await this.cdp.eval('(function(n, i){' +
-          'var ins=[];var all=document.querySelectorAll("input");' +
-          'for(var k=0;k<all.length;k++){var ph=all[k].getAttribute("placeholder")||"";if(/主角名/.test(ph))ins.push(all[k]);}' +
-          'function set(el, v){ if(!el) return; el.focus(); try{ el.select&&el.select(); }catch(e){} el.value=v; el.dispatchEvent(new Event("input",{bubbles:true})); el.dispatchEvent(new Event("change",{bubbles:true})); }' +
-          'set(ins[0], n); if(i) set(ins[1], i); return ins.length;' +
-          '})(' + JSON.stringify(nm) + ',' + JSON.stringify(idn) + ')').catch(function () { return 0; });
-        if (n) { report.push('主角名:填了 ' + n + ' 个框'); filledTotal++; }
-        else if (p.name) {
-          // 不是两框结构（其他站点）：退回普通输入框
-          try {
-            await typeInto(this.cdp, 'protagonist', this.sel('protagonist'), String(p.name), { fast: true, clear: true, focusDelayMs: 120 });
-            report.push('主角:ok');
-            filledTotal++;
-          } catch (e) { /* 没有该字段就算了 */ }
-        }
-      }
-    } catch (e) {}
-
-    // 目标读者必须先选（男频/女频），标签列表才会加载出来
-    const gender = this.guessGender(meta);
-    if (gender) {
-      const hit = await clickByText(this.cdp, ['^' + gender + '$'], { maxLen: 4 }).catch(function () { return ''; });
-      if (hit) {
-        this.emit({ type: 'meta', text: '已选择目标读者：' + gender });
-        report.push('目标读者:' + gender);
-        filledTotal++;
-        await sleep(1000);
-      } else {
-        this.emit({ type: 'warn', text: '没找到「' + gender + '」选项，标签可能选不出来' });
-      }
-    }
-
-    // 番茄的「阅读标签 / 内容标签」是 arco-select：按顺序点第 1、2 个下拉再选选项
-    const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean).map(String);
-    // 阅读标签：下拉单选
-    {
-      let picked = await this.selectByLabel('阅读标签', tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
-      if (!picked.ok) picked = await this.selectByIndex(0, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
-      this.emit({ type: 'meta', text: '「阅读标签」：' + (picked.ok ? '已选 ' + picked.picked : '未选中（' + picked.reason + '）') });
-      if (picked.ok) filledTotal++;
-    }
-    // 内容标签：弹窗多选（情节/情感/人设/世界观），按关键词挑最多 4 个
-    {
-      const chips = await this.pickChips('内容标签', tagValues, 4).catch(function (e) { return { ok: false, picked: [], reason: e.message }; });
-      this.emit({ type: 'meta', text: '「内容标签」：' + (chips.ok ? '已选 ' + chips.picked.join('、') : '未选中（' + chips.reason + '）') });
-      if (chips.ok) filledTotal++;
-    }
-
     this.emit({ type: 'meta', text: '填表结果：' + report.join('，') });
-    if (!filledTotal) throw new Error('建书表单一个字段都没填上（可能页面结构变了，请在设置里录制「书名」）');
-
     // 试运行：把所有字段实际值读回来导出，不点提交（用于确认选择对不对）
     if (opts.dryRun) {
       const snapshot = await this.cdp.eval('(function(){' +
