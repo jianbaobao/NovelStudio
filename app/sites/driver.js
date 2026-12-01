@@ -192,7 +192,8 @@ class SiteDriver {
     // 4) 填表：一次性填完并逐项读回校验。
     //    旧版会循环 4 轮重复填，结果「填完简介页面重开」→ 又被填一遍，看起来像无限重新开始。
     const fields = [
-      ['bookName', String(meta.title || '').slice(0, 15)],      // 番茄「书本名称」限 15 字
+      // 番茄书名只允许 中英文/数字/，：！？【】，且最多 15 字（超了或含非法字符会红框报错）
+      ['bookName', String(meta.title || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9，：！？【】]/g, '').slice(0, 14)],
       ['synopsis', String(meta.synopsis || '').slice(0, 500)],  // 限制 50~500 字
       ['tags', (meta.tags || []).join(',')],
     ];
@@ -243,9 +244,12 @@ class SiteDriver {
       }
     } catch (e) {}
 
-    const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean);
-    for (const lbl of ['阅读标签', '内容标签']) {
-      const picked = await this.selectByLabel(lbl, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
+    // 番茄的「阅读标签 / 内容标签」是 arco-select：按顺序点第 1、2 个下拉再选选项
+    const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean).map(String);
+    for (let idx = 0; idx < 2; idx++) {
+      const lbl = idx === 0 ? '阅读标签' : '内容标签';
+      let picked = await this.selectByLabel(lbl, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
+      if (!picked.ok) picked = await this.selectByIndex(idx, tagValues).catch(function (e) { return { ok: false, reason: e.message }; });
       this.emit({ type: 'meta', text: '下拉「' + lbl + '」：' + (picked.ok ? '已选 ' + picked.picked : '未选中（' + picked.reason + '）') });
       if (picked.ok) filledTotal++;
     }
@@ -356,6 +360,34 @@ class SiteDriver {
       '})(' + JSON.stringify(values || []) + ')').catch(function () { return ''; });
     await sleep(500);
     return { ok: !!picked, picked: picked };
+  }
+
+  /**
+   * 按顺序操作页面上的下拉框（arco-design 的 select）。
+   * 番茄建书页正好两个：0=阅读标签，1=内容标签。
+   */
+  async selectByIndex(index, values) {
+    const openRes = await this.cdp.eval('(function(idx){' +
+      'var sels=document.querySelectorAll("[class*=select-view],[class*=select-trigger]");' +
+      'if(!sels.length) return "no-select";' +
+      'if(idx>=sels.length) return "idx-out";' +
+      'var el=sels[idx];' +
+      'var r=el.getBoundingClientRect(); if(r.width<20) return "hidden";' +
+      'el.scrollIntoView({block:"center"}); el.click();' +
+      'return "opened";' +
+      '})(' + Number(index) + ')').catch(function () { return 'error'; });
+    if (openRes !== 'opened') return { ok: false, reason: openRes };
+    await sleep(800);
+    const picked = await this.cdp.eval('(function(vals){' +
+      'var opts=document.querySelectorAll("[class*=select-option],[role=option]");' +
+      'if(!opts.length) return "";' +
+      'function text(el){ return (el.textContent||"").trim(); }' +
+      'for(var k=0;k<vals.length;k++){ for(var j=0;j<opts.length;j++){ if(text(opts[j]).indexOf(vals[k])>=0){ opts[j].click(); return text(opts[j]); } } }' +
+      'for(var m=0;m<opts.length;m++){ if(!opts[m].getAttribute("disabled")){ opts[m].click(); return text(opts[m]); } }' +
+      'return "";' +
+      '})(' + JSON.stringify(values || []) + ')').catch(function () { return ''; });
+    await sleep(600);
+    return { ok: !!picked, picked: picked || '', reason: picked ? '' : '选项未命中' };
   }
 
   /** 读回某个字段当前的值（只在配置了选择器时可读，用于校验是否真的填进去了） */
