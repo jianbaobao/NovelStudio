@@ -167,7 +167,7 @@ class JobRunner extends EventEmitter {
         tags: p0.meta.tags || [],
       };
       onEvent({ type: 'phase', phase: 'book', text: '开始新建《' + meta.title + '》并填写基本信息…' });
-      const landed = await drv.createBook(meta, { isAborted: () => job.cancelRequested || signal.aborted });
+      const landed = await drv.createBook(meta, { isAborted: () => job.cancelRequested || signal.aborted, dryRun: !!spec.dryRun });
       projects.update(spec.projectId, { meta: Object.assign({}, p0.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed }) });
       this.update(job, { stage: landed ? '作品已创建' : '已提交，等待确认', percent: 100 });
       return { created: true, landed: landed, title: meta.title };
@@ -220,7 +220,7 @@ class JobRunner extends EventEmitter {
         tags: fresh0.meta.tags || [],
       };
       onEvent({ type: 'phase', phase: 'book', text: '在平台后台新建《' + meta0.title + '》并填写基本信息…' });
-      const landed0 = await d0.createBook(meta0, { isAborted: () => job.cancelRequested || signal.aborted });
+      const landed0 = await d0.createBook(meta0, { isAborted: () => job.cancelRequested || signal.aborted, dryRun: !!spec.dryRun });
       projects.update(spec.projectId, { meta: Object.assign({}, fresh0.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed0 }) });
       drv = d0;
     }

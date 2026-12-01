@@ -257,6 +257,30 @@ class SiteDriver {
     this.emit({ type: 'meta', text: '填表结果：' + report.join('，') });
     if (!filledTotal) throw new Error('建书表单一个字段都没填上（可能页面结构变了，请在设置里录制「书名」）');
 
+    // 试运行：把所有字段实际值读回来导出，不点提交（用于确认选择对不对）
+    if (opts.dryRun) {
+      const snapshot = await this.cdp.eval('(function(){' +
+        'var out={fields:[],selects:[],text:(document.body?document.body.innerText:"").replace(/\s+/g," ").slice(0,600)};' +
+        'var fs=document.querySelectorAll("input,textarea");' +
+        'for(var i=0;i<fs.length;i++){var el=fs[i];var r=el.getBoundingClientRect();if(r.width<6)continue;' +
+        'out.fields.push({ph:el.getAttribute("placeholder")||"",value:String(el.value||""),err:/error/.test(el.className||"")});}' +
+        'var ss=document.querySelectorAll("[class*=select-view]");' +
+        'for(var j=0;j<ss.length;j++){out.selects.push((ss[j].textContent||"").trim().slice(0,20));}' +
+        'return out;' +
+        '})()').catch(function () { return null; });
+      if (snapshot) {
+        const lines = snapshot.fields.map(function (f) { return (f.ph || '字段') + '=' + (f.value || '（空）') + (f.err ? ' [报错]' : ''); });
+        const sel = snapshot.selects.length ? ('下拉：' + snapshot.selects.join(' / ')) : '下拉：无';
+        this.emit({ type: 'meta', text: '【试运行】' + lines.join('；') + '；' + sel });
+        const empty = snapshot.fields.filter(function (f) { return !String(f.value || '').trim(); }).length;
+        const bad = snapshot.fields.filter(function (f) { return f.err; }).length;
+        this.emit({ type: 'meta', text: '【试运行】共 ' + snapshot.fields.length + ' 个输入框，空 ' + empty + ' 个，报错 ' + bad + ' 个；未提交' });
+      }
+      const shot = await this.captureTo(this.cdp.wc).catch(function () { return ''; });
+      this.emit({ type: 'book:created', title: meta.title || '', landed: false, mode: 'dry-run', shot: shot });
+      return false;
+    }
+
     // 5) 只提交一次：页面重置不再自动重填，避免看起来「一直重新开始」
     guard('提交建书表单');
     let submitted = false;
@@ -388,6 +412,19 @@ class SiteDriver {
       '})(' + JSON.stringify(values || []) + ')').catch(function () { return ''; });
     await sleep(600);
     return { ok: !!picked, picked: picked || '', reason: picked ? '' : '选项未命中' };
+  }
+
+  /** 截当前页面存文件，返回路径（试运行/排错留证据用） */
+  async captureTo(wc) {
+    try {
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const img = await wc.capturePage();
+      const f = path.join(os.tmpdir(), 'ns-create-' + Date.now() + '.png');
+      fs.writeFileSync(f, img.toPNG());
+      return f;
+    } catch (e) { return ''; }
   }
 
   /** 读回某个字段当前的值（只在配置了选择器时可读，用于校验是否真的填进去了） */
