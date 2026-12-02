@@ -784,6 +784,55 @@ class SiteDriver {
     }
   }
 
+  /** 读正文当前字数 */
+  async bodyLen() {
+    return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||el.value||"").replace(/\s/g,"").length})()').catch(function () { return 0; });
+  }
+
+  /**
+   * 快速整段写入正文：清空后按 400 字分块 insertText，每块校验；
+   * insertText 无效时退回 execCommand('insertText')（对 ProseMirror 类编辑器更可靠）。
+   */
+  async fillBodyFast(text) {
+    const els = await this.pickChapterEls();
+    if (!els || !els.body) return 0;
+    await this.cdp.click(els.body.x, els.body.y);
+    await sleep(250);
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await sleep(90);
+    await this.cdp.key('Backspace', 'Backspace', 8);
+    await sleep(200);
+
+    const chunks = [];
+    const paras = String(text).split(/\n+/);
+    for (const p of paras) {
+      const s = p.trim();
+      if (!s) continue;
+      // 按 400 字切块，超长段落再细分
+      for (let i = 0; i < s.length; i += 400) chunks.push(s.slice(i, i + 400));
+      chunks.push('\n');
+    }
+    for (const c of chunks) {
+      if (c === '\n') {
+        await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+        await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        await sleep(40);
+        continue;
+      }
+      try { await this.cdp.wc.insertText(c); } catch (e) {}
+      await sleep(70);
+    }
+    let n = await this.bodyLen();
+    if (n < String(text).replace(/\s/g, '').length * 0.9) {
+      this.emit({ type: 'warn', text: 'insertText 只写入 ' + n + ' 字，改用 execCommand 兜底' });
+      await this.cdp.eval('(function(t){ var el=document.querySelector(\'[data-ns-chap=body]\'); if(!el) return 0; el.focus(); document.execCommand("selectAll", false, null); document.execCommand("delete", false, null); document.execCommand("insertText", false, t); return (el.innerText||"").length; })(' + JSON.stringify(String(text)) + ')').catch(function () { return 0; });
+      await sleep(600);
+      n = await this.bodyLen();
+    }
+    return n;
+  }
+
   /** 逐字“写”入正文：先精确定位正文区，写完读回校验，缺字就用整段补写 */
   async typeContent(content, opts, hooks) {
     const typing = this.settings.get('typing');
@@ -811,25 +860,18 @@ class SiteDriver {
           speed: typing.speed || 1, focusDelayMs: typing.firstFocusDelayMs,
         }, opts || {}), hooks).catch(function (e) { return { error: e.message }; });
 
-        // 读回校验：正文字数明显不足（<90%）就整段补写，避免“没填完整”
-        await sleep(500);
-        const got = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||el.value||"").length})()').catch(function () { return 0; });
+        // 读回校验：字数不足就分块整段补写（长文本一次性 insertText 容易半途丢字）
         const need = want.replace(/\s/g, '').length;
+        let got = await this.bodyLen();
         this.emit({ type: 'meta', text: '正文写入：' + got + ' 字（目标 ' + need + ' 字）' });
-        if (need > 50 && got < need * 0.9) {
-          this.emit({ type: 'warn', text: '正文不足，改为整段补写' });
-          await this.cdp.click(els.body.x, els.body.y);
-          await sleep(200);
-          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-          await sleep(80);
-          await this.cdp.key('Backspace', 'Backspace', 8);
-          await sleep(150);
-          await this.cdp.wc.insertText(want);
-          await sleep(600);
-          const got2 = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||el.value||"").length})()').catch(function () { return 0; });
-          this.emit({ type: 'meta', text: '整段补写后：' + got2 + ' 字' });
+        for (let attempt = 1; attempt <= 2 && need > 50 && got < need * 0.9; attempt++) {
+          this.emit({ type: 'warn', text: '正文不足（' + got + '/' + need + '），第 ' + attempt + ' 次整段补写' });
+          await this.fillBodyFast(want);
+          await sleep(700);
+          got = await this.bodyLen();
+          this.emit({ type: 'meta', text: '补写后：' + got + ' 字' });
         }
+        if (need > 50 && got < need * 0.9) this.emit({ type: 'warn', text: '正文仍不完整（' + got + '/' + need + '），请检查编辑器是否限制了长度' });
         return res;
       } catch (e) {
         this.emit({ type: 'warn', text: '正文（视觉）写入失败：' + e.message });
