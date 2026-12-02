@@ -725,18 +725,84 @@ class SiteDriver {
     return this.hasEditor();
   }
 
+  /** 番茄的章节页：标题是 contenteditable（占位「第 __ 章 请输入标题」），正文是最大的 contenteditable */
+  async pickChapterEls() {
+    const PICK = "(function () {\n  function vis(el) { var r = el.getBoundingClientRect(); if (r.width < 20 || r.height < 12) return false; var s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0; }\n  function rect(el) { var r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.y) }; }\n  var eds = [].slice.call(document.querySelectorAll('textarea, [contenteditable=\"\"], [contenteditable=\"true\"], .ProseMirror, .ql-editor')).filter(vis);\n  var title = null, body = null, bestArea = 0;\n  eds.forEach(function (el) {\n    var ph = (el.getAttribute('data-placeholder') || el.getAttribute('placeholder') || '') + ' ' + (el.textContent || '').slice(0, 16);\n    var r = el.getBoundingClientRect();\n    if (!title && /请输入标题|章节标题|章节名/.test(ph) && r.height < 200) title = el;\n  });\n  eds.forEach(function (el) {\n    if (el === title) return;\n    var r = el.getBoundingClientRect();\n    var a = r.width * r.height;\n    if (a > bestArea) { bestArea = a; body = el; }\n  });\n  function mark(el, k) { if (el) el.setAttribute('data-ns-chap', k); }\n  mark(title, 'title'); mark(body, 'body');\n  return {\n    title: title ? rect(title) : null,\n    body: body ? rect(body) : null,\n    titleText: title ? (title.textContent || '').trim().slice(0, 30) : '',\n    bodyLen: body ? (body.innerText || body.value || '').length : 0,\n    count: eds.length\n  };\n})()";
+    return this.cdp.eval('(' + PICK + ')').catch(function () { return null; });
+  }
+
   async fillChapterTitle(title) {
-    if (!title) return;
+    if (!title) return false;
+    const els = await this.pickChapterEls();
+    if (els && els.title) {
+      try {
+        await this.cdp.click(els.title.x, els.title.y);
+        await sleep(220);
+        await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+        await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+        await sleep(80);
+        await this.cdp.key('Backspace', 'Backspace', 8);
+        await sleep(120);
+        await this.cdp.wc.insertText(title);
+        await sleep(260);
+        const now = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=title]\');return el?(el.textContent||"").trim():"")})()').catch(function () { return ''; });
+        this.emit({ type: 'meta', text: '章节名：' + (String(now).slice(0, 18) || '（空）') });
+        if (String(now).indexOf(String(title).slice(0, 4)) >= 0) return true;
+      } catch (e) {
+        this.emit({ type: 'warn', text: '章节名（视觉）填写失败：' + e.message });
+      }
+    }
+    // 兜底：原选择器方案
     try {
       await typeInto(this.cdp, 'chapterTitle', this.sel('chapterTitle'), title, { fast: true, clear: true, focusDelayMs: 160 });
+      return true;
     } catch (e) {
       this.emit({ type: 'warn', text: '章节名填写失败：' + e.message });
+      return false;
     }
   }
 
-  /** 逐字“写”入正文 */
+  /** 逐字“写”入正文：先精确定位正文区，写完读回校验，缺字就用整段补写 */
   async typeContent(content, opts, hooks) {
     const typing = this.settings.get('typing');
+    const els = await this.pickChapterEls();
+    if (els && els.body) {
+      try {
+        await this.cdp.click(els.body.x, els.body.y);
+        await sleep(300);
+        hooks = hooks || {};
+        const want = String(content || '');
+        const res = await typeInto(this.cdp, 'content', this.sel('content'), want, Object.assign({
+          baseDelayMs: typing.baseDelayMs, jitterMs: typing.jitterMs,
+          punctuationPauseMs: typing.punctuationPauseMs, paragraphPauseMs: typing.paragraphPauseMs,
+          mistakeRate: typing.mistakeRate, burstEvery: typing.burstEvery, burstPauseMs: typing.burstPauseMs,
+          speed: typing.speed || 1, focusDelayMs: typing.firstFocusDelayMs,
+        }, opts || {}), hooks).catch(function (e) { return { error: e.message }; });
+
+        // 读回校验：正文字数明显不足（<90%）就整段补写，避免“没填完整”
+        await sleep(500);
+        const got = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||el.value||"").length})()').catch(function () { return 0; });
+        const need = want.replace(/\s/g, '').length;
+        this.emit({ type: 'meta', text: '正文写入：' + got + ' 字（目标 ' + need + ' 字）' });
+        if (need > 50 && got < need * 0.9) {
+          this.emit({ type: 'warn', text: '正文不足，改为整段补写' });
+          await this.cdp.click(els.body.x, els.body.y);
+          await sleep(200);
+          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+          await sleep(80);
+          await this.cdp.key('Backspace', 'Backspace', 8);
+          await sleep(150);
+          await this.cdp.wc.insertText(want);
+          await sleep(600);
+          const got2 = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||el.value||"").length})()').catch(function () { return 0; });
+          this.emit({ type: 'meta', text: '整段补写后：' + got2 + ' 字' });
+        }
+        return res;
+      } catch (e) {
+        this.emit({ type: 'warn', text: '正文（视觉）写入失败：' + e.message });
+      }
+    }
     return typeInto(this.cdp, 'content', this.sel('content'), content, Object.assign({
       baseDelayMs: typing.baseDelayMs, jitterMs: typing.jitterMs,
       punctuationPauseMs: typing.punctuationPauseMs, paragraphPauseMs: typing.paragraphPauseMs,
