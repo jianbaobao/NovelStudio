@@ -6,8 +6,8 @@
 
 | 鐗堟湰 | 鏂囦欢 | 璇存槑 |
 | --- | --- | --- |
-| **v1.6.0锛堟渶鏂帮級** | [Moyin-NovelStudio-Setup-1.6.1-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.6.0/Moyin-NovelStudio-Setup-1.6.1-x64.exe) | 瀹夎鐗堬紙78 MB锛夛細閫夌洰褰曘€佸缓蹇嵎鏂瑰紡銆佸彲鍗歌浇 |
-|  | [Moyin-NovelStudio-Portable-1.6.1.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.6.0/Moyin-NovelStudio-Portable-1.6.1.exe) | 渚挎惡鐗堬紙78 MB锛夛細鍗曟枃浠跺厤瀹夎锛岄娆″惎鍔ㄨ嚜瑙ｅ帇绾?30 绉?|
+| **v1.6.0锛堟渶鏂帮級** | [Moyin-NovelStudio-Setup-1.6.0-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.6.0/Moyin-NovelStudio-Setup-1.6.0-x64.exe) | 瀹夎鐗堬紙78 MB锛夛細閫夌洰褰曘€佸缓蹇嵎鏂瑰紡銆佸彲鍗歌浇 |
+|  | [Moyin-NovelStudio-Portable-1.6.0.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.6.0/Moyin-NovelStudio-Portable-1.6.0.exe) | 渚挎惡鐗堬紙78 MB锛夛細鍗曟枃浠跺厤瀹夎锛岄娆″惎鍔ㄨ嚜瑙ｅ帇绾?30 绉?|
 
 瑁呰繃涓€娆′箣鍚庡氨涓嶅繀鍐嶆墜鍔ㄤ笅杞戒簡锛?*搴旂敤鍐呯疆 OTA 鍗囩骇** 鈥斺€?鐐瑰彸涓嬭鐗堟湰鍙峰嵆鍙鏌ユ洿鏂般€佺湅鏇存柊璇存槑銆佷笅杞藉苟闈欓粯瀹夎銆?
 鍏ㄩ儴鐗堟湰瑙?[Releases](https://github.com/jianbaobao/NovelStudio/releases)銆傚簲鐢ㄦ湭鍋氫唬鐮佺鍚嶏紝Windows 鍙兘鎻愮ず銆屾湭鐭ュ彂甯冭€呫€嶏紝閫夋嫨銆屼粛瑕佽繍琛屻€嶅嵆鍙€?

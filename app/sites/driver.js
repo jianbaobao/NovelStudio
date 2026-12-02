@@ -25,6 +25,14 @@ class SiteDriver {
     await this.cdp.wc.loadURL(url);
     await this.cdp.waitReady(30000);
     await sleep(400);
+    // 番茄的「章节管理」等入口常用 target=_blank / window.open 新开窗口，
+    // 这里统一改成同页跳转，否则点击后当前页面永远"未跳转"。
+    await this.cdp.eval('(function(){' +
+      'try{' +
+      '  window.open = function(u){ if(u) location.href = u; return null; };' +
+      '  var as=document.querySelectorAll("a[target=_blank]");' +
+      '  for(var i=0;i<as.length;i++) as[i].target="_self";' +
+      '}catch(e){} return 1;})()').catch(function () { return 0; });
   }
 
   async isLoginPage() {
@@ -426,6 +434,28 @@ class SiteDriver {
     const title = String(meta && meta.title || '').trim();
     if (!title) return false;
     const base = this.base();
+    // —— 纯视觉优先：截图 → OCR → 按文字坐标点击，不依赖 DOM/URL ——
+    try {
+      const ocr = require('./ocrflow.js');
+      const wc = this.cdp.wc;
+      await this.go(base + (this.cfg.workbenchPath || '/main/writer/'));
+      await sleep(1500);
+      const entered = await ocr.enterByVision(wc);
+      if (entered.ok) {
+        this.emit({ type: 'meta', text: '视觉进入：' + entered.by });
+        await sleep(1500);
+        const ed = await ocr.openEditor(wc);
+        if (ed) this.emit({ type: 'meta', text: '视觉点击：' + ed });
+        if (await this.hasEditor().catch(() => false)) return true;
+        const nb = await locate(this.cdp, 'newChapterBtn', this.sel('newChapterBtn')).catch(() => null);
+        if (nb && nb.ok) return true;
+      } else {
+        this.emit({ type: 'warn', text: '视觉模式没找到「章节管理/作品相关」，改用 DOM 方案' });
+      }
+    } catch (e) {
+      this.emit({ type: 'warn', text: '视觉模式异常：' + e.message });
+    }
+
     const candidates = ['/main/writer/book-manage', this.cfg.workbenchPath || '/'];
     for (const p of candidates) {
       this.emit({ type: 'phase', phase: 'book', text: '打开作品列表，查找《' + title + '》' });
@@ -442,6 +472,19 @@ class SiteDriver {
         if (hasEd) { this.emit({ type: 'meta', text: '已在《' + title + '》的编辑页' }); return true; }
         if (moved) return true;   // 到了作品页/章节页，交给后续找「新建章节」
         this.emit({ type: 'warn', text: '点了卡片按钮但页面没跳转，改用「读作品链接直接跳转」' });
+        // 卡片里「章节管理」多半是链接：把它的 href 取出来直接跳
+        const link = await this.cdp.eval('(function(t){' +
+          'function txt(e){return (e.textContent||"").replace(/\\s+/g," ").trim();}' +
+          'var as=document.querySelectorAll("a[href]");' +
+          'for(var i=0;i<as.length;i++){var a=as[i];var card=a.closest("[class*=card],[class*=item],[class*=book]")||a.parentElement;' +
+          'if(card&&txt(card).indexOf(t)>=0){var h=a.getAttribute("href")||"";if(h&&!/^(javascript|#)/.test(h))return h;}}' +
+          'return "";})(' + JSON.stringify(title) + ')').catch(function () { return ''; });
+        if (link) {
+          const abs2 = /^https?:/.test(link) ? link : (base + (link.startsWith('/') ? link : '/' + link));
+          this.emit({ type: 'meta', text: '点不动，直接跳转：' + abs2.replace(base, '') });
+          await this.go(abs2);
+          await sleep(1500);
+        }
       }
       // 0.5) 直接从卡片里揪出作品链接，跳过去（最稳，绕开所有悬停/弹层）
       const href2 = await this.cdp.eval('(function(title){' +
@@ -486,7 +529,40 @@ class SiteDriver {
       if (has) { this.emit({ type: 'meta', text: '已在《' + title + '》的编辑页' }); return true; }
       // 4) 有的站点作品页直接给「新建章节」按钮，交给 ensureChapterEditor
       const btn = await locate(this.cdp, 'newChapterBtn', this.sel('newChapterBtn')).catch(() => null);
-      if (btn && btn.ok) { this.emit({ type: 'meta', text: '已进入作品页（可新建章节）' }); return true; }
+      const nowUrl = String(await this.cdp.eval('location.href').catch(() => ''));
+      if (btn && btn.ok && !/book-manage|\/main\/writer\/?$/.test(nowUrl)) {
+        this.emit({ type: 'meta', text: '已进入作品页（可新建章节）' });
+        return true;
+      }
+    }
+    // 5) 落到读者端 /page/<id> 说明点错链接了：用 id 试几个作者端地址
+    const finalUrl = String(await this.cdp.eval('location.href').catch(() => ''));
+    const m = finalUrl.match(/\/page\/(\d{6,})/);
+    if (m) {
+      const id = m[1];
+      this.emit({ type: 'meta', text: '落到读者页 /page/' + id + '，改用作者端地址重试' });
+      const cands = [
+        '/main/writer/book/' + id,
+        '/main/writer/book/' + id + '/chapter',
+        '/main/writer/book/' + id + '/chapter-manage',
+        '/main/writer/book-manage/' + id,
+        '/main/writer/' + id,
+      ];
+      for (const c of cands) {
+        await this.go(base + c);
+        await sleep(1200);
+        const url2 = String(await this.cdp.eval('location.href').catch(() => ''));
+        this.emit({ type: 'meta', text: '试 ' + c + ' → ' + url2.replace(base, '') });
+        if (await this.hasEditor().catch(() => false)) {
+          this.emit({ type: 'meta', text: '已进入《' + title + '》编辑页（' + c + '）' });
+          return true;
+        }
+        const nb = await locate(this.cdp, 'newChapterBtn', this.sel('newChapterBtn')).catch(() => null);
+        if (nb && nb.ok) {
+          this.emit({ type: 'meta', text: '此地址有「新建章节」，就它了：' + c });
+          return true;
+        }
+      }
     }
     this.emit({ type: 'warn', text: '没能进入《' + title + '》的作品页，请在右侧浏览器确认作品是否存在' });
     return false;
@@ -626,6 +702,16 @@ class SiteDriver {
   /** 确保处于章节编辑页；不在作品页时给出可执行的提示，而不是无脑重试 */
   async ensureChapterEditor(index) {
     if (await this.hasEditor()) return true;
+    // 先试纯视觉：OCR 找到「新建章节/写新章节」直接点
+    try {
+      const ocr = require('./ocrflow.js');
+      const by = await ocr.openEditor(this.cdp.wc);
+      if (by) {
+        this.emit({ type: 'meta', text: '视觉点击：' + by });
+        await sleep(1500);
+        if (await this.hasEditor()) { this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' }); return true; }
+      }
+    } catch (e) { /* 视觉失败继续走 DOM */ }
     const doc = await clickButton(this.cdp, 'newChapterBtn', this.sel('newChapterBtn'), 6000).catch(() => null);
     if (!doc) {
       const href = String(await this.cdp.eval('location.href').catch(() => ''));
