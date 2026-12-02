@@ -727,7 +727,7 @@ class SiteDriver {
 
   /** 番茄的章节页：标题是 contenteditable（占位「第 __ 章 请输入标题」），正文是最大的 contenteditable */
   async pickChapterEls() {
-    const PICK = "(function () {\n  function vis(el) { var r = el.getBoundingClientRect(); if (r.width < 20 || r.height < 12) return false; var s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0; }\n  function rect(el) { var r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.y) }; }\n  var eds = [].slice.call(document.querySelectorAll('textarea, [contenteditable=\"\"], [contenteditable=\"true\"], .ProseMirror, .ql-editor')).filter(vis);\n  var title = null, body = null, bestArea = 0;\n  eds.forEach(function (el) {\n    var ph = (el.getAttribute('data-placeholder') || el.getAttribute('placeholder') || '') + ' ' + (el.textContent || '').slice(0, 16);\n    var r = el.getBoundingClientRect();\n    if (!title && /请输入标题|章节标题|章节名/.test(ph) && r.height < 200) title = el;\n  });\n  eds.forEach(function (el) {\n    if (el === title) return;\n    var r = el.getBoundingClientRect();\n    var a = r.width * r.height;\n    if (a > bestArea) { bestArea = a; body = el; }\n  });\n  function mark(el, k) { if (el) el.setAttribute('data-ns-chap', k); }\n  mark(title, 'title'); mark(body, 'body');\n  return {\n    title: title ? rect(title) : null,\n    body: body ? rect(body) : null,\n    titleText: title ? (title.textContent || '').trim().slice(0, 30) : '',\n    bodyLen: body ? (body.innerText || body.value || '').length : 0,\n    count: eds.length\n  };\n})()";
+    const PICK = "(function () {\n  function vis(el) { var r = el.getBoundingClientRect(); if (r.width \u003c 20 || r.height \u003c 8) return false; var s = getComputedStyle(el); return s.visibility !== \u0027hidden\u0027 \u0026\u0026 s.display !== \u0027none\u0027 \u0026\u0026 Number(s.opacity) !== 0; }\n  function norm(s) { return String(s || \u0027\u0027).replace(/[\\s_\\u00a0\\u3000]/g, \u0027\u0027); }\n  function rect(el) { var r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.y) }; }\n  var eds = [].slice.call(document.querySelectorAll(\u0027textarea, [contenteditable=\"\"], [contenteditable=\"true\"], .ProseMirror, .ql-editor\u0027)).filter(vis);\n  eds.sort(function (a, b) { return a.getBoundingClientRect().top - b.getBoundingClientRect().top; });\n  var title = null, body = null;\n  for (var i = 0; i \u003c eds.length; i++) {\n    var el = eds[i];\n    var t = norm(el.textContent) + norm(el.getAttribute(\u0027data-placeholder\u0027)) + norm(el.getAttribute(\u0027placeholder\u0027));\n    var r = el.getBoundingClientRect();\n    if (!title \u0026\u0026 /请输入标题|章节标题|章节名/.test(t) \u0026\u0026 r.height \u003c 200) { title = el; break; }\n  }\n  if (!title) {\n    for (var j = 0; j \u003c eds.length; j++) {\n      var e2 = eds[j]; var r2 = e2.getBoundingClientRect();\n      if (r2.height \u003c 120 \u0026\u0026 r2.width \u003c 900) { title = e2; break; }\n    }\n  }\n  var bestArea = 0;\n  eds.forEach(function (el) {\n    if (el === title) return;\n    var r = el.getBoundingClientRect(); var a = r.width * r.height;\n    if (a \u003e bestArea) { bestArea = a; body = el; }\n  });\n  if (title) title.setAttribute(\u0027data-ns-chap\u0027, \u0027title\u0027);\n  if (body) body.setAttribute(\u0027data-ns-chap\u0027, \u0027body\u0027);\n  return {\n    title: title ? rect(title) : null,\n    body: body ? rect(body) : null,\n    titleText: title ? norm(title.textContent).slice(0, 20) : \u0027\u0027,\n    bodyLen: body ? (body.innerText || body.value || \u0027\u0027).length : 0,\n    count: eds.length\n  };\n})()";
     return this.cdp.eval('(' + PICK + ')').catch(function () { return null; });
   }
 
@@ -745,9 +745,31 @@ class SiteDriver {
         await sleep(120);
         await this.cdp.wc.insertText(title);
         await sleep(260);
-        const now = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=title]\');return el?(el.textContent||"").trim():"")})()').catch(function () { return ''; });
+        const read = function () {
+          return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=title]\');return el?(el.textContent||"").replace(/\s/g,""):""})()').catch(function () { return ''; });
+        }.bind(this);
+        let now = await read();
         this.emit({ type: 'meta', text: '章节名：' + (String(now).slice(0, 18) || '（空）') });
-        if (String(now).indexOf(String(title).slice(0, 4)) >= 0) return true;
+        if (String(now).indexOf(String(title).replace(/\s/g, '').slice(0, 4)) >= 0) return true;
+        // contenteditable 有时不认 insertText，改用逐键输入
+        const els2 = await this.pickChapterEls();
+        if (els2 && els2.title) {
+          await this.cdp.click(els2.title.x, els2.title.y);
+          await sleep(200);
+          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+          await sleep(80);
+          await this.cdp.key('Backspace', 'Backspace', 8);
+          await sleep(120);
+          for (let ci = 0; ci < title.length; ci++) {
+            await this.cdp.wc.insertText(title[ci]);
+            await sleep(20);
+          }
+          await sleep(300);
+          now = await read();
+          this.emit({ type: 'meta', text: '章节名（逐键）：' + (String(now).slice(0, 18) || '（空）') });
+          if (String(now).indexOf(String(title).slice(0, 4)) >= 0) return true;
+        }
       } catch (e) {
         this.emit({ type: 'warn', text: '章节名（视觉）填写失败：' + e.message });
       }
@@ -770,6 +792,16 @@ class SiteDriver {
       try {
         await this.cdp.click(els.body.x, els.body.y);
         await sleep(300);
+        // 重试场景：先把已有正文清空，避免重复写入（之前出现 3611 字 / 目标 2853 字）
+        const had = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||"").trim().length})()').catch(function () { return 0; });
+        if (had > 20) {
+          this.emit({ type: 'meta', text: '正文已有 ' + had + ' 字，先清空再写' });
+          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+          await sleep(100);
+          await this.cdp.key('Backspace', 'Backspace', 8);
+          await sleep(200);
+        }
         hooks = hooks || {};
         const want = String(content || '');
         const res = await typeInto(this.cdp, 'content', this.sel('content'), want, Object.assign({
@@ -822,15 +854,25 @@ class SiteDriver {
     const urlBefore = this.cdp.wc.getURL();
     let clicked = false;
     try {
-      await clickButton(this.cdp, 'publishBtn', this.sel('publishBtn'), 6000);
+      await clickButton(this.cdp, 'publishBtn', this.sel('publishBtn'), 4000);
       clicked = true;
-    } catch (e) {
+    } catch (e) { /* 继续用文案兜底 */ }
+    if (!clicked) {
+      // 番茄真实编辑器右上角是「下一步」，之后可能弹确认框
+      clicked = !!(await clickByText(this.cdp, ['^下一步$', '^发布$', '^发布章节$', '^提交审核$', '^保存并发布$', '^完成$', '^确认发布$'], { maxLen: 8 }).catch(function () { return ''; }));
+      if (clicked) { this.emit({ type: 'meta', text: '已点击「下一步/发布」' }); await sleep(1800); }
+    }
+    if (!clicked) {
       if (opts.allowDraft) {
         await clickButton(this.cdp, 'saveBtn', this.sel('saveBtn'), 4000);
         return { ok: true, mode: 'draft' };
       }
-      throw new Error('未找到发布按钮');
+      throw new Error('未找到发布按钮（已尝试「下一步/发布/提交审核」）');
     }
+    // 第二步：可能还有确认弹层（发布确认 / 定时发布）
+    await sleep(1200);
+    const confirm = await clickByText(this.cdp, ['^确定$', '^确认发布$', '^发布$', '^确认$', '^提交$'], { maxLen: 6 }).catch(function () { return ''; });
+    if (confirm) { this.emit({ type: 'meta', text: '已确认「' + confirm + '」' }); await sleep(1500); }
     const start = Date.now();
     while (Date.now() - start < (opts.timeout || 30000)) {
       await sleep(700);
