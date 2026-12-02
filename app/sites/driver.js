@@ -197,64 +197,42 @@ class SiteDriver {
       throw new Error('新建作品表单没有出现（已尝试 DOM 选择器 + 视觉 OCR 两种方式）');
     }
 
-    // 4) 逐项填 + 读回校验 + 失败重试（状态机，不是一次性脚本）
+    // 4) 逐项填 + 读回校验 + 失败重试（状态机）
     const ff = require('./formfill.js');
     const gender = this.guessGender(meta);
     const cleanTitle = String(meta.title || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9，：！？【】]/g, '').slice(0, 15);
     const tagValues = [meta.genre, meta.subGenre].concat(meta.tags || []).filter(Boolean).map(String);
     const tasks = [
-      { label: '书本名称', kind: 'type', value: cleanTitle },
-      { label: '作品名称', kind: 'type', value: cleanTitle },
-      { label: '目标读者', kind: 'radio', value: gender },
-      { label: '阅读标签', kind: 'select', value: tagValues },
-      { label: '主角名', kind: 'type', value: (meta.protagonist && meta.protagonist.name) || '' },
-      { label: '作品简介', kind: 'type', value: String(meta.synopsis || '').slice(0, 500) },
+      { key: 'title', labels: ['书本名称', '作品名称', '书名', '小说名'], kind: 'type', value: cleanTitle, sel: 'bookName' },
+      { key: 'gender', labels: ['目标读者', '读者性别'], kind: 'radio', value: gender },
+      { key: 'tag', labels: ['阅读标签', '作品标签', '分类'], kind: 'select', value: tagValues },
+      { key: 'hero', labels: ['主角名', '主角'], kind: 'type', value: (meta.protagonist && meta.protagonist.name) || '', sel: 'protagonist' },
+      { key: 'desc', labels: ['作品简介', '简介', '作品介绍'], kind: 'type', value: String(meta.synopsis || '').slice(0, 500), sel: 'synopsis' },
     ];
     const done = {};
     const report = [];
     for (let round = 0; round < 3; round++) {
       let acted = 0;
       for (const t of tasks) {
-        if (done[t.label]) continue;
-        if (!t.value || (Array.isArray(t.value) && !t.value.length)) continue;
-        const row = await ff.readRow(this.cdp, t.label);
-        if (!row.found) continue;
+        if (done[t.key]) continue;
+        if (!t.value || (Array.isArray(t.value) && !t.value.length)) { done[t.key] = true; continue; }
         let r = { ok: false, why: '' };
-        if (t.kind === 'type') r = await ff.typeField(this, t.label, t.value);
-        else if (t.kind === 'radio') r = await ff.chooseRadio(this, t.label, t.value);
-        else if (t.kind === 'select') r = await ff.chooseSelect(this, t.label, t.value);
+        if (t.kind === 'type') r = await ff.typeField(this, t.labels, t.value, this.sel(t.sel || ''));
+        else if (t.kind === 'radio') r = await ff.chooseRadio(this, t.labels, t.value);
+        else if (t.kind === 'select') r = await ff.chooseSelect(this, t.labels, t.value, this.sel('tags'));
+        if (r.why === ('没找到字段 ' + t.labels[0]) || r.why === '没找到字段' || r.why === '没找到下拉') { continue; }
         acted++;
-        if (r.ok) { done[t.label] = true; report.push(t.label + ':' + r.why); }
-        this.emit({ type: 'meta', text: '填「' + t.label + '」→ ' + (r.ok ? 'OK' : '重试') + '（' + r.why + '）' });
-        await sleep(350);
+        if (r.ok) { done[t.key] = true; report.push(t.labels[0] + ':' + r.why); }
+        this.emit({ type: 'meta', text: '填「' + t.labels[0] + '」→ ' + (r.ok ? 'OK' : '重试') + '（' + r.why + '）' });
+        await sleep(300);
       }
-      if (Object.keys(done).length >= 3 || !acted) break;
-      await sleep(600);
+      if (Object.keys(done).length >= tasks.length || !acted) break;
+      await sleep(500);
     }
-    this.emit({ type: 'meta', text: '填表结果：' + report.join('，') });
-    if (!Object.keys(done).length) throw new Error('一个字段都没填成功，请检查当前页面是否为建书表单');
-    let filledTotal = 0;
-    for (const f of fields) {
-      const value = (f[1] || '').toString();
-      if (!value) continue;
-      const current = await this.readField(f[0]);
-      if (current && current.trim() === value.trim()) { report.push(f[0] + ':已存在'); filledTotal++; continue; }
-      try {
-        guard('填写' + f[0]);
-        await typeInto(this.cdp, f[0], this.sel(f[0]), value, { fast: true, clear: true, focusDelayMs: 120 });
-        await sleep(260);
-        const after = await this.readField(f[0]);
-        const head = value.slice(0, Math.min(6, value.length));
-        const okNow = !after || after.indexOf(head) >= 0;
-        report.push(f[0] + ':' + (okNow ? 'ok' : '不一致'));
-        if (okNow) filledTotal++;
-        else this.emit({ type: 'warn', text: f[0] + ' 读回不一致（页面显示：' + String(after).slice(0, 20) + '）' });
-      } catch (e) {
-        report.push(f[0] + ':失败');
-        this.emit({ type: 'warn', text: '填写 ' + f[0] + ' 失败：' + e.message });
-      }
-    }
-    this.emit({ type: 'meta', text: '填表结果：' + report.join('，') });
+    const okCount = Object.keys(done).length;
+    this.emit({ type: 'meta', text: '填表结果：' + (report.join('，') || '无字段填入') });
+    if (okCount < 2) throw new Error('建书表单只填成功 ' + okCount + ' 项，请检查页面');
+    const filledTotal = okCount;
     // 试运行：把所有字段实际值读回来导出，不点提交（用于确认选择对不对）
     if (opts.dryRun) {
       const snapshot = await this.cdp.eval('(function(){' +
@@ -490,7 +468,7 @@ class SiteDriver {
       const href2 = await this.cdp.eval('(function(title){' +
         'var as=document.querySelectorAll("a[href]");' +
         'for(var i=0;i<as.length;i++){var a=as[i];var h=a.getAttribute("href")||"";' +
-        'if(!/writer\/(book|chapter)|\/book\/|chapter-manage|book-manage\/[a-z0-9]/i.test(h))continue;' +
+        'if(!/\/main\/writer\//i.test(h))continue;' +
         'var card=a.closest("[class*=card],[class*=item],[class*=book]")||a.parentElement;' +
         'if(card&&(card.textContent||"").indexOf(title)>=0)return h;}' +
         'return "";})(' + JSON.stringify(title) + ')').catch(function () { return ''; });
@@ -504,6 +482,18 @@ class SiteDriver {
         const go2 = await clickByText(this.cdp, ['章节管理', '新建章节', '写新章节', '继续创作'], { maxLen: 8 }).catch(function () { return ''; });
         if (go2) { this.emit({ type: 'meta', text: '作品页内点击「' + go2 + '」' }); await sleep(1600); }
         if (await this.hasEditor().catch(() => false)) return true;
+      }
+      // 0.9) 直接点列表里这本书的「章节管理 / 进入作品」链接（最省事，别先按标题点）
+      const direct = await clickByText(this.cdp, ['章节管理', '进入作品', '去写作', '管理作品', '查看作品'], { maxLen: 8 }).catch(function () { return ''; });
+      if (direct) {
+        this.emit({ type: 'meta', text: '已点击「' + direct + '」' });
+        await sleep(2200);
+        const u3 = String(await this.cdp.eval('location.href').catch(() => ''));
+        this.emit({ type: 'meta', text: '当前页面：' + u3.replace(base, '') });
+        if (/\/book\//.test(u3) || await this.hasEditor().catch(() => false)) {
+          this.emit({ type: 'meta', text: '已进入《' + title + '》' });
+          return true;
+        }
       }
       // 1) 再按书名点卡片标题
       let clicked = await clickByText(this.cdp, [title.slice(0, 8)], { maxLen: 30 }).catch(function () { return ''; });
@@ -527,6 +517,17 @@ class SiteDriver {
       }
       const has = await this.hasEditor();
       if (has) { this.emit({ type: 'meta', text: '已在《' + title + '》的编辑页' }); return true; }
+      // DOM 兜底：直接点列表里这本书的「章节管理」链接，再看 URL 是否进到 /book/
+      const linkHit = await clickByText(this.cdp, ['章节管理', '进入作品', '去写作', '管理作品'], { maxLen: 8 }).catch(function () { return ''; });
+      if (linkHit) {
+        await sleep(2000);
+        const u2 = String(await this.cdp.eval('location.href').catch(() => ''));
+        this.emit({ type: 'meta', text: '点「' + linkHit + '」后：' + u2.replace(base, '') });
+        if (/\/book\//.test(u2) || await this.hasEditor().catch(() => false)) {
+          this.emit({ type: 'meta', text: '已进入《' + title + '》作品页' });
+          return true;
+        }
+      }
       // 4) 有的站点作品页直接给「新建章节」按钮，交给 ensureChapterEditor
       const btn = await locate(this.cdp, 'newChapterBtn', this.sel('newChapterBtn')).catch(() => null);
       const nowUrl = String(await this.cdp.eval('location.href').catch(() => ''));

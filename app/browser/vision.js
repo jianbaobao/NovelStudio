@@ -8,11 +8,15 @@ const { spawn } = require('child_process');
 const { sleep } = require('../util/core.js');
 const { humanClick } = require('./human.js');
 
-const OCR_PS1 = path.join(__dirname, '..', 'debug', 'ocr.ps1');
+// 打包后 app.asar 里的文件 PowerShell 读不到，必须先把脚本释放到临时目录
+function ocrScript() {
+  try { return require('../debug/ocrscript.js').scriptPath(); }
+  catch (e) { return path.join(__dirname, '..', 'debug', 'ocr.ps1'); }
+}
 
 function runOcr(pngFile) {
   return new Promise(function (resolve, reject) {
-    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', OCR_PS1, '-Path', pngFile];
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ocrScript(), '-Path', pngFile];
     const ps = spawn('powershell.exe', args, { windowsHide: true });
     let out = '';
     let err = '';

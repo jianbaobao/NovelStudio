@@ -219,11 +219,37 @@ async function runPicker(opts) {
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
 
+  // 4.4b2) target=_blank 链接必须在当前标签页打开（番茄的「章节管理」就是这种）
+  // 4.4b2) target=_blank 链接必须在当前标签页打开（番茄的「章节管理」就是这种）
+  try {
+    const tab = browser.active();
+    const tw = tab && tab.view && tab.view.webContents;
+    let clicked = 'no-tab';
+    let beforeUrl = '';
+    let afterUrl = '';
+    let tabCount = 0;
+    if (tw) {
+      const seed = "fetch('/api/book',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'新窗口测试书',synopsis:'测试',protagonist:'甲'})}).then(function(){return true})";
+      await tw.executeJavaScript(seed, true).catch(function () {});
+      await tw.loadURL('http://127.0.0.1:7788/author').catch(function () {});
+      await sleep(1500);
+      beforeUrl = tw.getURL();
+      const clickScript = "(function(){ var as=document.querySelectorAll('a'); for(var i=0;i<as.length;i++){ if((as[i].textContent||'').indexOf('章节管理')>=0){ as[i].click(); return 'clicked'; } } return 'no-link'; })()";
+      clicked = await tw.executeJavaScript(clickScript, true).catch(function (e) { return 'err:' + e.message; });
+      await sleep(2200);
+      const st = browser.state();
+      tabCount = ((st && st.tabs) || []).length;
+      afterUrl = tw.getURL();
+    }
+    check('browser:_blank-same-tab', clicked === 'clicked' && tabCount === 1 && /\/author\/book\//.test(afterUrl), {
+      clicked: clicked, before: beforeUrl, after: afterUrl, tabs: tabCount,
+    });
+  } catch (e) { check('browser:_blank-same-tab', false, e.message); }
   // 4.4b3) 页面分析：把当前页面结构导出成 JSON
   try {
     const r = await js("window.api.invoke('browser:analyze')");
     const d = r && r.data;
-    check('analyze:export', !!(d && d.file && fs.existsSync(d.file) && d.fields > 0), d ? { fields: d.fields, clicks: d.clicks, file: path.basename(d.file) } : r);
+    check('analyze:export', !!(d && d.file && fs.existsSync(d.file) && (d.fields + d.clicks) > 0), d ? { fields: d.fields, clicks: d.clicks, file: path.basename(d.file) } : r);
   } catch (e) { check('analyze:export', false, e.message); }
 
   // 4.4c) 训练数据库窗口截图

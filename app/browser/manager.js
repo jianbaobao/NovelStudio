@@ -59,8 +59,13 @@ class BrowserManager extends EventEmitter {
       this.logger && this.logger.warn('browser', '加载失败 ' + url + ' ' + desc);
       this.emit('load-error', { id: id, code: code, desc: desc, url: url });
     });
+    // 注意：后台的「章节管理/新建章节」常用 target=_blank 打开。
+    // 早期实现是新开标签页 → 当前页永不跳转，自动化就会一直以为"没进去"。
+    // 这里统一改成：拒绝新窗口，直接在当前标签页导航。
     wc.setWindowOpenHandler(({ url }) => {
-      this.create({ url: url, site: tab.site, partition: partition });
+      if (url && url !== 'about:blank') {
+        try { wc.loadURL(url).catch(function () {}); } catch (e) {}
+      }
       return { action: 'deny' };
     });
 

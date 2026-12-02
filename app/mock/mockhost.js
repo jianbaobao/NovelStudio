@@ -177,7 +177,7 @@ class MockHost {
       const chs = this.state.chapters.filter(c => c.bookId === b.id);
       return '<div class="item"><div><b>' + b.title + '</b> <span class="tag">' + (b.tags || '未分类') + '</span>' +
         '<div class="muted">主角：' + (b.protagonist || '—') + ' · 已发布 ' + chs.length + ' 章</div></div>' +
-        '<a href="/author/book/' + b.id + '">进入作品 →</a></div>';
+        '<a href="/author/book/' + b.id + '" target="_blank">章节管理</a></div>';
     }).join('') || '<div class="muted">暂无作品，请先创建。</div>';
     return [
       '<div class="top"><div class="brand"><span class="dot"></span>墨引 · 沙盒作家助手</div><span class="muted">已登录</span></div>',
