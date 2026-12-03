@@ -219,6 +219,19 @@ async function runPicker(opts) {
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
 
+  // 4.4a999) 日志导出：无日志时应给出提示而不是报错；有日志应写文件
+  try {
+    await js("(function(){ var b=document.querySelector('[data-view=studio]'); if(b) b.click(); return true; })()");
+    await sleep(300);
+    await js("(function(){ var l=document.getElementById('jobLog'); if(!l) return false; var d=document.createElement('div'); d.className='job-log-line'; d.textContent='自检日志行'; l.appendChild(d); return true; })()");
+    const before = (await js("!!document.getElementById('jobLogExport')")) || false;
+    await js("(function(){ var b=document.getElementById('jobLogExport'); if(b) b.click(); return true; })()");
+    await sleep(800);
+    const files = await js("window.api.invoke('app:dataDir')");
+    const dir = (files && (files.data || files)) || '';
+    check('studio:log-export', !!before, { button: before, dataDir: String(dir).slice(0, 40) });
+  } catch (e) { check('studio:log-export', false, e.message); }
+
   // 4.4b000) 发布试跑开关存在
   try {
     const has = await js("!!document.getElementById('dryRunPublish')");

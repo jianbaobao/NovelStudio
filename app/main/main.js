@@ -557,6 +557,27 @@ function registerIpc() {
     ctx.settings.patch({ publish: Object.assign({}, ctx.settings.get('publish'), { cover: f }) });
     return { ok: true, file: f };
   });
+  // 导出当前任务日志到 dataDir/logs/job-<时间>.txt，方便把日志发给别人排查
+  handle('diag:exportLog', async (p) => {
+    const text = String((p && p.text) || '');
+    const dir = path.join(ctx.dir, 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const file = path.join(dir, 'job-' + stamp + '.txt');
+    const head = [
+      '墨引 · AI 小说工坊 任务日志',
+      '时间：' + new Date().toLocaleString('zh-CN'),
+      '版本：' + app.getVersion(),
+      '系统：' + process.platform + ' ' + process.arch + ' · Electron ' + process.versions.electron,
+      '数据目录：' + ctx.dir,
+      '————————————————————————————',
+      '',
+    ].join(String.fromCharCode(10));
+    fs.writeFileSync(file, head + text, 'utf8');
+    shell.showItemInFolder(file);
+    return { file: file, bytes: Buffer.byteLength(text, 'utf8') };
+  });
+
   // 环境自检：把"能不能正常干活"的关键前置条件一次查清楚
   handle('diag:run', async () => {
     const out = [];

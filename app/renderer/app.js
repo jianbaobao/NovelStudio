@@ -1299,6 +1299,17 @@ function bind() {
   };
   const btnLogClear = $('#jobLogClear');
   if (btnLogClear) btnLogClear.onclick = () => { const box = $('#jobLog'); box.innerHTML = '<div class="job-log-empty">日志已清空</div>'; };
+  const exportLogBtn = $('#jobLogExport');
+  if (exportLogBtn) exportLogBtn.onclick = async () => {
+    try {
+      const box = $('#jobLog');
+      const text = box ? box.innerText : '';
+      if (!text || text.trim().length < 5) { toast('还没有日志可导出', 'err'); return; }
+      const r = await invoke('diag:exportLog', { text: text });
+      toast('日志已导出：' + r.file, 'ok');
+    } catch (e) { toast('导出日志失败：' + e.message, 'err'); }
+  };
+
   const diagBtn = $('#btnDiag');
   if (diagBtn) diagBtn.onclick = async () => {
     const out = $('#diagOut');

@@ -99,7 +99,9 @@ class Publisher {
           await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));
           emit({ type: 'phase', phase: 'typing', text: '开始逐字写入第 ' + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
 
-          const typed = await driver.typeContent(ch.content, { speed: p.speed || 1 }, {
+          // 没显式给 speed 时不要传，交给 driver 用设置里的默认速度（否则会强制成 1×，慢一倍）
+          const speedOpt = (p && Number(p.speed) > 0) ? { speed: Number(p.speed) } : {};
+          const typed = await driver.typeContent(ch.content, speedOpt, {
             isAborted: () => (signal && signal.aborted),
             onProgress: (pr) => {
               const overall = ((doneChars + (pr.typed / Math.max(1, pr.total)) * countWords(ch.content)) / Math.max(1, totalChars)) * 100;
