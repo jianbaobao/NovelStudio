@@ -114,7 +114,14 @@ class Publisher {
             if (pub.stopOnError) throw e;
           } else {
             emit({ type: 'warn', text: '第' + ch.index + '章重试（' + attempt + '/' + (pub.retry || 0) + '）' });
-            await driver.go(driver.cdp.wc.getURL());
+            await sleep(1200 * attempt);
+            // 失败常见原因是「跑出了章节编辑页」：先尝试回到这本书的章节管理页，再重新进入
+            try {
+              const back = await driver.openBook(project.meta, {});
+              if (!back) await driver.go(driver.cdp.wc.getURL());
+            } catch (e2) {
+              await driver.go(driver.cdp.wc.getURL()).catch(function () {});
+            }
           }
         }
       }

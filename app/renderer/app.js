@@ -436,14 +436,16 @@ function onJobEvent(evt) {
     refreshProject();
   } else if (e.type === 'usage:done') {
     addSessionUsage(e.usage);
-  } else if (e.type === 'meta' || e.type === 'phase' || e.type === 'warn' || e.type === 'error') {
-    appendJobLog(e.text, e.type === 'warn' ? 'warn' : (e.type === 'error' ? 'error' : (e.type === 'meta' ? 'step' : 'info')));
+  } else if (e.type === 'meta' || e.type === 'phase' || e.type === 'warn') {
+    // 注意：'error' 不在这里处理，否则下面带截图的那段永远是死代码
+    appendJobLog(e.text, e.type === 'warn' ? 'warn' : (e.type === 'meta' ? 'step' : 'info'));
   } else if (e.type === 'typing') {
     $('#jobEta').textContent = '第' + e.index + '章 ' + e.percent.toFixed(0) + '% · 预计剩余 ' + Math.max(1, Math.round(e.etaMs / 1000)) + 's';
   } else if (e.type === 'need-login') {
     toast(e.text, 'err');
     setBrowserOpen(true);
   } else if (e.type === 'error') {
+    appendJobLog(e.text + (e.screenshot ? '（截图：' + e.screenshot + '）' : ''), 'error');
     toast('失败：' + e.text + (e.screenshot ? '（已留存截图）' : ''), 'err');
     if (e.screenshot) appendShotChip(e.screenshot, e.index);
   } else if (e.type === 'chapter:begin') {
