@@ -29,14 +29,21 @@ async function humanClick(wc, x, y, opts) {
 }
 
 // 只认「可见、够大」的验证容器，避免页面上普通的「验证码」字样造成误判（之前会白等 3 分钟）
+// 只认「验证类」容器：早期用过 [class*=slider]，结果把页面上的滚动条/轮播 slider 也当成验证，
+// 白等 2 分钟。这里改成具体厂商/类型的标记。
 const CHALLENGE_SELECTORS = [
   '[id*=captcha]',
   '[class*=captcha]',
   '[class*=Captcha]',
-  '[class*=slider]',
-  '[class*=Slider]',
-  '[class*=verify-box]',
+  '[id*=tcaptcha]',
+  '[class*=tcaptcha]',
   '[class*=secsdk]',
+  '[class*=verify-box]',
+  '[class*=slide-verify]',
+  '[class*=slider-verify]',
+  '[class*=nc_1_wrapper]',
+  '[class*=geetest]',
+  '[class*=yidun]',
 ];
 
 const CHALLENGE_FN = "(function (sels) {\n  var KEYWORDS = ['安全验证', '拖动滑块', '请完成验证', '滑块验证', '人机验证', '点击完成验证', '验证身份'];\n  function visible(el) {\n    if (!el) return false;\n    var r = el.getBoundingClientRect();\n    if (r.width < 120 || r.height < 40) return false;\n    var st = getComputedStyle(el);\n    if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) return false;\n    return true;\n  }\n  function hasKeyword(text) {\n    var t = String(text || '');\n    for (var i = 0; i < KEYWORDS.length; i++) { if (t.indexOf(KEYWORDS[i]) >= 0) return KEYWORDS[i]; }\n    return '';\n  }\n  var hit = [];\n  for (var i = 0; i < sels.length; i++) {\n    var nodes = [];\n    try { nodes = document.querySelectorAll(sels[i]); } catch (e) { nodes = []; }\n    for (var j = 0; j < nodes.length && j < 8; j++) {\n      if (visible(nodes[j])) { hit.push(sels[i]); break; }\n    }\n  }\n  var overlays = document.querySelectorAll('[role=dialog],[class*=modal],[class*=Modal],[class*=dialog],[class*=Dialog],[class*=overlay],[class*=Overlay]');\n  for (var k = 0; k < overlays.length && k < 12; k++) {\n    var ov = overlays[k];\n    if (!visible(ov)) continue;\n    var kw = hasKeyword(ov.innerText || ov.textContent || '');\n    if (kw) { hit.push('弹层:' + kw); break; }\n  }\n  var iframes = document.querySelectorAll('iframe');\n  for (var m = 0; m < iframes.length && m < 12; m++) {\n    var src = String(iframes[m].getAttribute('src') || '');\n    if (/captcha|verify|secsdk|tcaptcha|slider/i.test(src) && visible(iframes[m])) { hit.push('iframe:' + src.slice(0, 40)); break; }\n  }\n  return hit;\n})";

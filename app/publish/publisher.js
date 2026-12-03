@@ -92,7 +92,7 @@ class Publisher {
           }
           this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords });
 
-          const res = await driver.publish({ timeout: 30000, title: ch.title });
+          const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
           if (!res.ok) throw new Error(res.reason || '发布未确认');
 
           doneChars += countWords(ch.content);

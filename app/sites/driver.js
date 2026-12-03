@@ -745,6 +745,8 @@ class SiteDriver {
   /** 确保处于章节编辑页；不在作品页时给出可执行的提示，而不是无脑重试 */
   async ensureChapterEditor(index) {
     if (await this.hasEditor()) return true;
+    // 新建章节也可能触发验证
+    await this.waitCaptcha({ captchaTimeoutMs: 120000 }).catch(function () {});
     // 先试纯视觉：OCR 找到「新建章节/写新章节」直接点
     try {
       const ocr = require('./ocrflow.js');
@@ -947,6 +949,10 @@ class SiteDriver {
   /** 点击发布并等待成功信号 */
   async publish(opts) {
     opts = opts || {};
+    // 发布是风控最敏感的环节：先确认没有滑块/验证弹层
+    await this.waitCaptcha({ isAborted: opts.isAborted, captchaTimeoutMs: 120000 }).catch(function (e) {
+      throw new Error('发布前验证未通过：' + e.message);
+    });
     const before = await this.currentWords();
     const urlBefore = this.cdp.wc.getURL();
     let clicked = false;

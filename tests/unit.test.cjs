@@ -2308,6 +2308,14 @@ it('sanitizeContent()：正常长句里的「字数」不会被误删', function
 });
 
 
+  it('challengeScript()：不再误伤普通 slider，且覆盖主流验证厂商', function () {
+    const s = HUMAN.challengeScript();
+    assert.ok(s.indexOf('tcaptcha') >= 0, '含 tcaptcha');
+    assert.ok(s.indexOf('secsdk') >= 0, '含 secsdk');
+    assert.equal(s.indexOf('[class*=slider]'), -1, '不再用裸 slider 选择器');
+    assert.equal(s.indexOf('[class*=Slider]'), -1, '不再用裸 Slider 选择器');
+  });
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
