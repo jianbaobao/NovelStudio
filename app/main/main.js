@@ -754,7 +754,7 @@ app.whenReady().then(async () => {
         out.pageText = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 1200);
 
         // 清理：列出草稿箱里的章节，便于删除自检产生的草稿
-        if (process.env.NS_PROBE_DRAFTS === '1') {
+        if (process.env.NS_PROBE_DRAFTS === '1' && process.env.NS_PROBE_CLEAN !== '1') {
           out.drafts = await drv.cdp.eval('(function(){' +
             'var btn=null,ns=document.querySelectorAll("div,span,a,button");' +
             'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
@@ -779,8 +779,13 @@ app.whenReady().then(async () => {
             'return {rowText:(row.textContent||"").replace(/\\s+/g," ").trim().slice(0,120), html:row.innerHTML.slice(0,3000), btns:btns.slice(0,50),' +
               'row_x: Math.round(row.getBoundingClientRect().x + row.getBoundingClientRect().width/2),' +
               'row_y: Math.round(row.getBoundingClientRect().y + row.getBoundingClientRect().height/2)};})()').catch(function () { return null; });
-          // 清理自检产生的草稿（只删本程序造的：名字含「墨引自检」或「未命名草稿」）
+          // 清理自检产生的草稿（含章节草稿「墨引自检待删」）
           if (process.env.NS_PROBE_CLEAN === '1') {
+            out.cleanRes = await drv.cleanDrafts(['墨引自检', '未命名草稿']).catch(function (e) { return { ok: false, why: e.message }; });
+            out.draftTextAfter = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 700);
+            out.shotClean = await drv.takeScreenshot(dir, 'real-cleaned');
+          }
+          if (false) {
             out.cleaned = [];
             await drv.cdp.eval('(function(){var ns=document.querySelectorAll("div,span,a,button");' +
               'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
@@ -815,6 +820,32 @@ app.whenReady().then(async () => {
             'return o;})()').catch(function () { return null; });
 
           // 打开草稿箱里的草稿，看看编辑器里有没有「删除」
+          // 诊断删除确认弹层
+          if (process.env.NS_PROBE_DELDIAG === '1') {
+            await drv.cdp.eval('(function(){var ns=document.querySelectorAll("div,span,a,button");' +
+              'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return true;}}return false;})()').catch(function () { return false; });
+            await new Promise(function (r) { setTimeout(r, 2500); });
+            out.delClick = await drv.cdp.eval('(function(){var trs=document.querySelectorAll("tr");' +
+              'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t.indexOf("墨引自检")<0) continue;' +
+              'var d=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+              'if(!d) return "no-icon"; d.click(); return "clicked";} return "no-row";})()').catch(function () { return ''; });
+            await new Promise(function (r) { setTimeout(r, 2000); });
+            out.delModal = await drv.cdp.eval('(function(){' +
+              'var o={bodyText:(document.body?document.body.innerText:"").replace(/\\s+/g," ").slice(-400), btns:[], modals:[]};' +
+              'var ns=document.querySelectorAll("button,span,div[role=button],a");' +
+              'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+              'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(!t||t.length>12) continue;' +
+              'if(r.width<10||r.height<8) continue;' +
+              'o.btns.push(t+"|"+e.tagName+"|"+String(e.className).slice(0,30)+"|"+Math.round(r.x)+","+Math.round(r.y));}' +
+              'var ms=document.querySelectorAll("[class*=modal],[class*=dialog],[class*=confirm],[role=dialog]");' +
+              'for(var j=0;j<ms.length;j++){var m=ms[j];var r2=m.getBoundingClientRect();' +
+              'if(r2.width<100) continue; o.modals.push(String(m.className).slice(0,60)+" :: "+(m.textContent||"").replace(/\\s+/g," ").slice(0,160));}' +
+              'return o;})()').catch(function () { return null; });
+            out.delShot = await drv.takeScreenshot(dir, 'real-del-diag');
+          }
+
           if (process.env.NS_PROBE_DRAFT_OPEN === '1') {
             await drv.cdp.eval('(function(){var ns=document.querySelectorAll("div,span,a,button");' +
               'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
@@ -879,6 +910,149 @@ app.whenReady().then(async () => {
           out.els = await drv.pickChapterEls().catch(function (e) { return { error: e.message }; });
           out.dump2 = await drv.cdp.eval(DUMP_SCRIPT).catch(function () { return null; });
           out.shot2 = await drv.takeScreenshot(dir, 'real-probe-editor');
+          if (process.env.NS_PROBE_PUBLISH === '1') {
+            const putTitle = process.env.NS_PROBE_CHAP_TITLE || '墨引自检待删';
+            const para = '雨点砸在铁皮上，声音密得像有人在屋顶上撒豆子。陆昭把手里的票根又看了一遍，上面印着的时间已经过去了十七分钟。';
+            let body = '';
+            while (body.replace(/\s/g, '').length < 1200) body += para;
+            out.pubTitle = putTitle;
+            out.pubBodyLen = body.replace(/\s/g, '').length;
+            const tA = Date.now();
+            out.serialProbe = await drv.cdp.eval('(function(){var o=[];' +
+              'var ns=document.querySelectorAll("input,textarea");' +
+              'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+              'o.push({cls:String(e.className).slice(0,60),ph:e.placeholder||"",val:e.value||"",' +
+              'w:Math.round(r.width),h:Math.round(r.height),x:Math.round(r.x),y:Math.round(r.y),' +
+              'sib:(e.parentElement?String(e.parentElement.textContent||"").replace(/\\s+/g," ").trim().slice(0,20):"")});}' +
+              'return o.slice(0,20);})()').catch(function () { return null; });
+            out.pubSerial = await drv.fillChapterSerial(1).catch(function (e) { return 'ERR:' + e.message; });
+            out.pubFillTitle = await drv.fillChapterTitle(putTitle).catch(function (e) { return 'ERR:' + e.message; });
+            out.pubFillBody = await drv.fillBodyFast(body).catch(function (e) { return 'ERR:' + e.message; });
+            out.pubFillMs = Date.now() - tA;
+            await new Promise(function (r) { setTimeout(r, 2500); });
+            out.pubEls = await drv.pickChapterEls().catch(function () { return null; });
+            out.pubShotBefore = await drv.takeScreenshot(dir, 'real-pub-before');
+            // 先点击「下一步」，逐步看清番茄的反应
+            out.btnProbe = await drv.cdp.eval('(function(){var o=[];' +
+              'var ns=document.querySelectorAll("button,a,span,div[role=button]");' +
+              'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+              'var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(!/^(下一步|存草稿|发布|保存)$/.test(t)) continue;' +
+              'o.push({t:t,tag:e.tagName,cls:String(e.className).slice(0,40),x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),w:Math.round(r.width)});}' +
+              'return o;})()').catch(function () { return null; });
+            const nx = (out.btnProbe || []).filter(function (b) { return b.t === '下一步'; })[0];
+            if (nx) {
+              const wc2 = drv.cdp.wc;
+              wc2.sendInputEvent({ type: 'mouseMove', x: nx.x, y: nx.y });
+              await new Promise(function (r) { setTimeout(r, 120); });
+              wc2.sendInputEvent({ type: 'mouseDown', x: nx.x, y: nx.y, button: 'left', clickCount: 1 });
+              await new Promise(function (r) { setTimeout(r, 90); });
+              wc2.sendInputEvent({ type: 'mouseUp', x: nx.x, y: nx.y, button: 'left', clickCount: 1 });
+              out.nextClicked = true;
+            }
+            await new Promise(function (r) { setTimeout(r, 4500); });
+            out.editorState = await drv.cdp.eval('(function(){' +
+              'var o={inputs:[],btns:[],errs:[]};' +
+              'var ins=document.querySelectorAll("input");' +
+              'for(var i=0;i<ins.length;i++){var e=ins[i];var r=e.getBoundingClientRect();' +
+              'if(r.width<10) continue; o.inputs.push({cls:String(e.className).slice(0,40),val:String(e.value||""),ph:String(e.placeholder||""),w:Math.round(r.width)});}' +
+              'var bs=document.querySelectorAll("button");' +
+              'for(var j=0;j<bs.length;j++){var b=bs[j];var r2=b.getBoundingClientRect();' +
+              'var t=(b.textContent||"").replace(/\\s+/g," ").trim(); if(t.length>8) continue;' +
+              'o.btns.push({t:t,dis:!!b.disabled,cls:String(b.className).slice(0,45),w:Math.round(r2.width),x:Math.round(r2.x),y:Math.round(r2.y)});}' +
+              'var es=document.querySelectorAll("[class*=error],[class*=warning],[class*=invalid],[class*=tip]");' +
+              'for(var k=0;k<es.length;k++){var t2=(es[k].textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t2&&t2.length<60) o.errs.push(t2);}' +
+              'return o;})()').catch(function () { return null; });
+            // === 逐步骤真机流程诊断（记录每步页面状态）===
+            out.flow = [];
+            const snap = async function (tag) {
+              const st = {
+                tag: tag,
+                url: drv.cdp.wc.getURL(),
+                text: String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })),
+              };
+              st.head = st.text.replace(/\s+/g, ' ').slice(0, 160);
+              st.tail = st.text.replace(/\s+/g, ' ').slice(-260);
+              st.btns = await drv.cdp.eval('(function(){var o=[];var ns=document.querySelectorAll("button");' +
+                'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+                'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(!t||t.length>10||r.width<10) continue;' +
+                'o.push(t+(e.disabled?"(灰)":"")+"@"+Math.round(r.x)+","+Math.round(r.y));}return o.slice(0,14);})()').catch(function () { return null; });
+              out.flow.push(st);
+            };
+            const clickByTextFlow = async function (label) {
+              const r2 = await drv.cdp.eval('(function(lbl){' +
+                'var ns=document.querySelectorAll("button,a,span,div[role=button],div");' +
+                'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+                'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(t!==lbl) continue;' +
+                'var r=e.getBoundingClientRect(); if(r.width<8) continue;' +
+                'try{e.scrollIntoView({block:"center",behavior:"instant"});}catch(err){}' +
+                'e.click(); return t;} return "";})(' + JSON.stringify(label) + ')').catch(function () { return ''; });
+              await new Promise(function (r3) { setTimeout(r3, 2600); });
+              return r2;
+            };
+            await snap('initial');
+            out.flowStep1 = await clickByTextFlow('下一步');
+            await snap('after-下一步');
+            out.flowStep2 = await clickByTextFlow('仅基础检测');
+            await snap('after-仅基础检测');
+            out.flowStep3 = await clickByTextFlow('全面检测');
+            await snap('after-全面检测');
+            out.flowStep4 = await clickByTextFlow('下一步');
+            await snap('after-下一步2');
+            out.pubShotFlow = await drv.takeScreenshot(dir, 'real-pub-flow');
+
+            // 捕获页面 console 与异常，看点击后到底报了什么
+            out.consoleLog = [];
+            try {
+              const wc0 = drv.cdp.wc;
+              wc0.on('console-message', function (ev, level, message) {
+                if (out.consoleLog.length < 40) out.consoleLog.push(String(message).slice(0, 200));
+              });
+            } catch (e) {}
+            // 逐步诊断：先元素 click，看页面有没有变化
+            const step1 = await drv.cdp.eval('(function(){' +
+              'var ns=document.querySelectorAll("button");' +
+              'for(var i=0;i<ns.length;i++){var e=ns[i];var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t!=="下一步") continue; e.click(); return "clicked";} return "notfound";})()').catch(function (e) { return 'ERR:' + e.message; });
+            out.step1 = step1;
+            await new Promise(function (r) { setTimeout(r, 4000); });
+            out.tailText = String(await drv.cdp.eval('(function(){var t=document.body?document.body.innerText:"";return t.slice(-400)})()').catch(function () { return ''; }));
+            out.tips = await drv.cdp.eval('(function(){var o=[];' +
+              'var ns=document.querySelectorAll("[class*=tip],[class*=error],[class*=message],[class*=notice],[class*=toast],[class*=required]");' +
+              'for(var i=0;i<ns.length;i++){var e=ns[i];var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+              'var r=e.getBoundingClientRect(); if(!t||t.length>60||r.width<5) continue; o.push(t);} return o.slice(0,15);})()').catch(function () { return null; });
+            out.step1State = {
+              url: drv.cdp.wc.getURL(),
+              hasPublishSetting: await drv.cdp.eval('(function(){return /立即发布|发布设置|定时发布|章节发布/.test(document.body?document.body.innerText:"")})()').catch(function () { return null; }),
+              text: String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).replace(/\s+/g, ' ').slice(0, 200)
+            };
+            out.afterNext = {
+              url: drv.cdp.wc.getURL(),
+              text: String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 700),
+              toasts: await drv.cdp.eval('(function(){var o=[];var ns=document.querySelectorAll("[class*=message],[class*=toast],[class*=notification],[class*=notice]");' +
+                'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();if(t&&t.length<80)o.push(t);}return o.slice(0,8);})()').catch(function () { return null; })
+            };
+            out.pubShotAfterNext = await drv.takeScreenshot(dir, 'real-pub-next');
+
+            const tB = Date.now();
+            out.pub = await drv.publish({ title: putTitle, saveTimeoutMs: 25000, timeout: 45000 }).catch(function (e) { return { ok: false, err: e.message }; });
+            out.pubMs = Date.now() - tB;
+            out.pubUrl = drv.cdp.wc.getURL();
+            out.pubText = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 1200);
+            out.pubShotAfter = await drv.takeScreenshot(dir, 'real-pub-after');
+            // 核实：回到章节管理页，看这一章到底进没进「章节列表」
+            try {
+              const encTitle = encodeURIComponent(String(out.title || ''));
+              await drv.go('https://fanqienovel.com/main/writer/chapter-manage/7714341335389457470&' + encTitle + '?type=1');
+              await new Promise(function (r) { setTimeout(r, 4000); });
+              out.verifyText = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 1500);
+              out.verifyHasChapter = /墨引自检待删/.test(out.verifyText);
+              out.verifyDraftCount = (out.verifyText.match(/共(\d+)篇草稿/) || [])[1] || '';
+              out.pubShotVerify = await drv.takeScreenshot(dir, 'real-pub-verify');
+            } catch (e) { out.verifyErr = e.message; }
+          }
+
           if (process.env.NS_PROBE_FILL === '1') {
             const t2 = Date.now();
             out.fillTitle = await drv.fillChapterTitle('墨引自检不要发布').catch(function (e) { return 'ERR:' + e.message; });

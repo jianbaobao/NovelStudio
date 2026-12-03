@@ -942,52 +942,66 @@ class SiteDriver {
   }
 
   /**
-   * 清理「草稿箱」里的测试草稿（只删关键词命中的，绝不碰用户正式作品）。
-   * 番茄的草稿箱在章节管理页，行尾有 .tomato-delete 图标，点了会弹确认框。
+   * 清理「草稿箱」里的测试草稿（只删关键词命中的，绝不碰正式章节）。
+   * 番茄：章节管理 → 草稿箱 → 行尾 .tomato-delete 图标 → 弹层点「删除/确定」。
    */
   async cleanDrafts(keywords) {
-    const words = (keywords && keywords.length) ? keywords : ['墨引自检', '未命名草稿', '测试'];
-    const wc = this.cdp.wc;
+    const words = (keywords && keywords.length) ? keywords : ['墨引自检', '未命名草稿'];
     const human = require('../browser/human.js');
+    const wc = this.cdp.wc;
 
-    // 1) 切到「草稿箱」
+    // 1) 先进章节管理（如果不在）
+    const href0 = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+    if (!/chapter-manage/.test(href0)) {
+      const ok0 = await this.openBook(this.lastMeta || {}, {}).catch(function () { return false; });
+      if (!ok0) return { ok: false, deleted: [], why: '没能进入作品章节页' };
+      await sleep(1500);
+    }
+    // 2) 切到「草稿箱」
     const opened = await this.cdp.eval('(function(){' +
       'var ns=document.querySelectorAll("div,span,a,button");' +
       'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
       'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return true;}}return false;})()').catch(function () { return false; });
     if (!opened) return { ok: false, deleted: [], why: '没找到「草稿箱」入口' };
-    await sleep(2200);
+    await sleep(2500);
 
     const deleted = [];
-    for (let round = 0; round < 10; round++) {
+    for (let round = 0; round < 15; round++) {
+      // 3) 定位一行命中的草稿 → 真实鼠标点删除图标
       const row = await this.cdp.eval('(function(words){' +
         'var trs=document.querySelectorAll("tr");' +
         'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
         'var hit=false; for(var k=0;k<words.length;k++){ if(t.indexOf(words[k])>=0){hit=true;break;} }' +
         'if(!hit) continue;' +
         'var del=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
-        'if(!del){ var cands=trs[i].querySelectorAll("span,i,a"); ' +
-        '  for(var j=0;j<cands.length;j++){ var c=String(cands[j].className||""); if(/delete|trash/i.test(c)){del=cands[j];break;} } }' +
         'if(!del) continue;' +
         'var r=del.getBoundingClientRect(); if(r.width<6) continue;' +
-        'return {name:t.slice(0,40), x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};}' +
+        'return {name:t.slice(0,30), x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};}' +
         'return null;})(' + JSON.stringify(words) + ')').catch(function () { return null; });
       if (!row) break;
 
       await human.humanClick(wc, row.x, row.y);
-      await sleep(900);
+      await sleep(1200);
 
-      // 2) 确认弹窗
-      const conf = await this.cdp.eval('(function(){' +
-        'var ns=document.querySelectorAll("button,span,div[role=button],a");' +
-        'for(var i=0;i<ns.length;i++){var e=ns[i];var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
-        'if(t!=="确定"&&t!=="删除"&&t!=="确认"&&t!=="确定删除") continue;' +
-        'var r=e.getBoundingClientRect(); if(r.width<20) continue;' +
-        'if(e.closest("tr")) continue;  // 表格行里的「删除」图标不是确认按钮' +
-        'e.click(); return t;} return "";})()').catch(function () { return ''; });
-      deleted.push({ name: row.name, confirm: conf });
-      this.emit({ type: 'meta', text: '已删除测试草稿：' + row.name + (conf ? '（' + conf + '）' : '') });
-      await sleep(1600);
+      // 4) 弹层里逐个点确认按钮（番茄有时是多步确认）
+      let confirmed = '';
+      for (let k = 0; k < 2; k++) {
+        const hit = await this.cdp.eval('(function(){' +
+          'var ns=document.querySelectorAll("button,span,div[role=button],a");' +
+          'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+          'var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+          'if(t!=="删除"&&t!=="确定"&&t!=="确认"&&t!=="确定删除"&&t!=="继续删除") continue;' +
+          'if(e.closest("tr")&&t==="删除") continue;' +
+          'var r=e.getBoundingClientRect(); if(r.width<16||r.height<10) continue;' +
+          'if(r.top<0||r.left<0) continue;' +
+          'e.click(); return t;} return "";})()').catch(function () { return ''; });
+        if (!hit) break;
+        confirmed += hit;
+        await sleep(1400);
+      }
+      deleted.push({ name: row.name, confirm: confirmed });
+      this.emit({ type: 'meta', text: '已删除测试草稿：' + row.name + (confirmed ? '（' + confirmed + '）' : '（未弹确认）') });
+      await sleep(1200);
     }
     return { ok: deleted.length > 0, deleted: deleted, why: deleted.length ? '' : '没有匹配的测试草稿' };
   }
@@ -1080,6 +1094,63 @@ class SiteDriver {
       };
     };
     return this.cdp.eval('(' + pick.toString() + ')()').catch(function () { return null; });
+  }
+
+  /**
+   * 填「章节序号」：番茄编辑页是「第 [序号框] 章」，该框只接受阿拉伯数字。
+   * 不填会提示「章节序号只支持阿拉伯数字」，然后「下一步」点不动。
+   * 该输入框常被顶栏推到屏幕外（坐标为负），因此用 DOM 聚焦 + 真实按键输入。
+   */
+  async fillChapterSerial(index) {
+    const n = String(index == null ? '' : index).replace(/[^0-9]/g, '');
+    if (!n) return false;
+    const SEL = '"input.serial-input, input[class*=serial-input]"'.replace(/"/g, "'");
+    const readVal = function () {
+      return this.cdp.eval('(function(){var ns=document.querySelectorAll("input.serial-input, input[class*=serial-input]");' +
+        'for(var i=0;i<ns.length;i++){var e=ns[i];if(/请输入标题/.test(String(e.getAttribute("placeholder")||""))) continue;' +
+        'return String(e.value||"");} return "";})()').catch(function () { return ''; });
+    }.bind(this);
+    const focusSerial = function () {
+      return this.cdp.eval('(function(){' +
+        'var ns=document.querySelectorAll("input.serial-input, input[class*=serial-input]");' +
+        'var serial=null;' +
+        'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+        '  if(/请输入标题|标题/.test(String(e.getAttribute("placeholder")||""))) continue;' +
+        '  var r=e.getBoundingClientRect(); if(r.width<20||r.width>140) continue;' +
+        '  serial=e; break;}' +
+        'if(!serial){ var ins=document.querySelectorAll("input[type=text],input:not([type])");' +
+        '  for(var j=0;j<ins.length;j++){var k=ins[j],r2=k.getBoundingClientRect();' +
+        '    if(r2.width>=20&&r2.width<=110&&r2.height<=60&&!/请输入标题/.test(String(k.getAttribute("placeholder")||""))){serial=k;break;}}}' +
+        'if(!serial) return false;' +
+        'try{serial.scrollIntoView({block:"center",behavior:"instant"});}catch(e){}' +
+        'serial.focus(); try{serial.select();}catch(e){}' +
+        'return true;})()').catch(function () { return false; });
+    }.bind(this);
+
+    if (!(await focusSerial())) { this.emit({ type: 'warn', text: '章节序号：没找到序号输入框' }); return false; }
+    await sleep(150);
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await sleep(70);
+    await this.cdp.key('Backspace', 'Backspace', 8);
+    await sleep(90);
+    await this.cdp.wc.insertText(n);
+    await sleep(250);
+    let now = String(await readVal());
+    if (now.indexOf(n) < 0) {
+      await this.cdp.eval('(function(v){' +
+        'var ns=document.querySelectorAll("input.serial-input, input[class*=serial-input]");' +
+        'for(var i=0;i<ns.length;i++){var e=ns[i];if(/请输入标题/.test(String(e.getAttribute("placeholder")||""))) continue;' +
+        'var d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,"value");' +
+        'if(d&&d.set){d.set.call(e,v);}else{e.value=v;}' +
+        'e.dispatchEvent(new Event("input",{bubbles:true}));' +
+        'e.dispatchEvent(new Event("change",{bubbles:true}));return true;} return false;})(' + JSON.stringify(n) + ')').catch(function () { return false; });
+      await sleep(300);
+      now = String(await readVal());
+    }
+    const ok = now.indexOf(n) >= 0;
+    this.emit({ type: ok ? 'meta' : 'warn', text: '章节序号：' + (now || '（空）') });
+    return ok;
   }
 
   async fillChapterTitle(rawTitle) {
@@ -1334,10 +1405,50 @@ class SiteDriver {
     const before = await this.currentWords();
     const urlBefore = this.cdp.wc.getURL();
     let clicked = false;
-    try {
-      await clickButton(this.cdp, 'publishBtn', this.sel('publishBtn'), 4000);
+    // 编辑器的「下一步」常被顶栏/内层滚动容器推到视口外（y 为负），坐标点击会落空。
+    await this.cdp.eval('(function(){try{window.scrollTo(0,0);}catch(e){}' +
+      'var ns=document.querySelectorAll("button,a,div[role=button]");' +
+      'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+      'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(t!=="下一步") continue;' +
+      'var p=e,g=0; while(p&&g<8){var st=getComputedStyle(p);' +
+      'if((st.overflowY==="auto"||st.overflowY==="scroll")&&p.scrollHeight>p.clientHeight+10){' +
+      'p.scrollTop=Math.max(0,e.getBoundingClientRect().top+p.scrollTop-60);break;} p=p.parentElement;g++;}' +
+      'try{e.scrollIntoView({block:"center",behavior:"instant"});}catch(err){} break;}' +
+      'return true;})()').catch(function () { return false; });
+    await sleep(600);
+    // ① 先尝试视口内的真实鼠标点击
+    const posNext = await this.cdp.eval('(function(){' +
+      'var ns=document.querySelectorAll("button,a,div[role=button]");' +
+      'var vw=window.innerWidth||1200, vh=window.innerHeight||800;' +
+      'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+      'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(t!=="下一步") continue;' +
+      'var r=e.getBoundingClientRect(); if(r.width<20) continue;' +
+      'var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
+      'if(cx<0||cy<0||cx>vw||cy>vh) return null;' +
+      'return {x:Math.round(cx),y:Math.round(cy)};} return null;})()').catch(function () { return null; });
+    if (posNext) {
+      await this.cdp.click(posNext.x, posNext.y);
       clicked = true;
-    } catch (e) { /* 继续用文案兜底 */ }
+      this.emit({ type: 'meta', text: '已点击「下一步」' });
+      await sleep(2000);
+    }
+    // ② 仍在视口外 / 没点中：直接触发元素 click
+    if (!clicked) {
+      const did = await this.cdp.eval('(function(){var ns=document.querySelectorAll("button,a,div[role=button]");' +
+        'for(var i=0;i<ns.length;i++){var e=ns[i];var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+        'if(t!=="下一步") continue; e.click(); return true;} return false;})()').catch(function () { return false; });
+      if (did) {
+        clicked = true;
+        this.emit({ type: 'meta', text: '「下一步」在视口外，已用元素点击' });
+        await sleep(2200);
+      }
+    }
+    if (!clicked) {
+      try {
+        await clickButton(this.cdp, 'publishBtn', this.sel('publishBtn'), 4000);
+        clicked = true;
+      } catch (e) { /* 继续用文案兜底 */ }
+    }
     if (!clicked) {
       // 番茄真实编辑器右上角是「下一步」，之后可能弹确认框
       clicked = !!(await clickByText(this.cdp, ['^下一步$', '^发布$', '^发布章节$', '^提交审核$', '^保存并发布$', '^完成$', '^确认发布$'], { maxLen: 8 }).catch(function () { return ''; }));
@@ -1350,18 +1461,56 @@ class SiteDriver {
       }
       throw new Error('未找到发布按钮（已尝试「下一步/发布/提交审核」）');
     }
-    // 第二步：番茄点「下一步」后会进「发布设置」页，要先选「立即发布」再点「发布」
+    // 第二步：番茄点「下一步」后先弹「内容检测方式」，选「仅基础检测」→ 等检测完成
+    for (let round = 0; round < 4; round++) {
+      await sleep(1400);
+      const dt = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
+      if (!/内容检测|基础检测|全面检测/.test(String(dt))) break;
+      const pick = await clickByText(this.cdp, ['^仅基础检测$', '^基础检测$'], { maxLen: 6 }).catch(function () { return ''; });
+      if (pick) {
+        this.emit({ type: 'meta', text: '内容检测：选择「' + pick + '」' });
+        await sleep(2500);
+        // 等待「检测暂无风险，可发布」出现
+        for (let w = 0; w < 12; w++) {
+          const t2 = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
+          if (/检测暂无风险|可发布或继续修改|检测完成/.test(String(t2))) { this.emit({ type: 'meta', text: '内容检测完成：暂无风险' }); break; }
+          await sleep(1000);
+        }
+        break;
+      }
+      const anyOpt = await clickByText(this.cdp, ['基础检测', '全面检测'], { maxLen: 6 }).catch(function () { return ''; });
+      if (anyOpt) { this.emit({ type: 'meta', text: '内容检测：选择「' + anyOpt + '」' }); await sleep(2500); break; }
+      break;
+    }
+
+    // 第三步：发布设置（分卷 / 章节 / 是否使用AI）+ 「确认提交」
     await sleep(1500);
     const pageText = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
-    if (/发布设置|定时发布|立即发布|章节发布/.test(String(pageText))) {
-      const immediate = await clickByText(this.cdp, ['^立即发布$', '^马上发布$', '^立即提交$'], { maxLen: 6 }).catch(function () { return ''; });
+    if (/发布设置|立即发布|定时发布|确认提交/.test(String(pageText))) {
+      // 3.1 「是否使用AI」：我们有 AI 参与，选「是」（找不到这一栏就跳过）
+      const aiOpt = await this.cdp.eval('(function(){' +
+        'var all=document.querySelectorAll("div,label,span");' +
+        'for(var i=0;i<all.length;i++){var t=(all[i].textContent||"").replace(/\\s+/g," ").trim();' +
+        'if(t!=="是否使用AI") continue;' +
+        'var box=all[i].parentElement; if(!box) continue;' +
+        'var opts=box.querySelectorAll("label,span,div,button");' +
+        'for(var j=0;j<opts.length;j++){var o=opts[j];var ot=(o.textContent||"").replace(/\\s+/g," ").trim();' +
+        'if(ot!=="是") continue; if(o.children.length>1) continue;' +
+        'var r=o.getBoundingClientRect(); if(r.width<8) continue; o.click(); return "是";}}' +
+        'return "";})()').catch(function () { return ''; });
+      if (aiOpt) { this.emit({ type: 'meta', text: '发布设置：是否使用AI → 选「是」' }); await sleep(800); }
+
+      // 3.2 立即发布（有就选）
+      const immediate = await clickByText(this.cdp, ['^立即发布$', '^马上发布$'], { maxLen: 6 }).catch(function () { return ''; });
       if (immediate) { this.emit({ type: 'meta', text: '发布设置：选择「' + immediate + '」' }); await sleep(900); }
-      const pub = await clickByText(this.cdp, ['^发布$', '^确认发布$', '^提交审核$', '^发布章节$'], { maxLen: 6 }).catch(function () { return ''; });
-      if (pub) { this.emit({ type: 'meta', text: '发布设置：点击「' + pub + '」' }); await sleep(1500); }
+
+      // 3.3 确认提交
+      const pub = await clickByText(this.cdp, ['^确认提交$', '^确定发布$', '^发布$', '^提交审核$', '^确认发布$'], { maxLen: 6 }).catch(function () { return ''; });
+      if (pub) { this.emit({ type: 'meta', text: '发布设置：点击「' + pub + '」' }); await sleep(2500); }
     }
-    // 第三步：确认弹层
-    const confirm = await clickByText(this.cdp, ['^确定$', '^确认发布$', '^确认$', '^提交$'], { maxLen: 6 }).catch(function () { return ''; });
-    if (confirm) { this.emit({ type: 'meta', text: '已确认「' + confirm + '」' }); await sleep(1500); }
+    // 第四步：兜底确认弹层（有就点）
+    const confirm = await clickByText(this.cdp, ['^确定$', '^确认发布$', '^提交$'], { maxLen: 6 }).catch(function () { return ''; });
+    if (confirm) { this.emit({ type: 'meta', text: '已确认「' + confirm + '」' }); await sleep(2000); }
     const start = Date.now();
     while (Date.now() - start < (opts.timeout || 30000)) {
       await sleep(700);
@@ -1376,8 +1525,13 @@ class SiteDriver {
         }
         return { ok: true, mode: 'toast' };
       }
-      if (urlNow !== urlBefore) return { ok: true, mode: 'nav' };
-      if (before > 50 && after < Math.max(5, before * 0.2)) return { ok: true, mode: 'cleared' };
+      // 页面报错（番茄把校验错误直接显示在编辑器里）
+      const errHit = String(text).match(/(只支持阿拉伯数字|不能为空|请输入|字数不足|请填写|发布失败|提交失败)/);
+      if (errHit) return { ok: false, clicked: clicked, reason: '页面提示：' + errHit[0] };
+      if (urlNow !== urlBefore && /chapter-manage|book-manage/.test(urlNow)) return { ok: true, mode: 'nav' };
+      // 只有「还在编辑器里、但正文确实被清空」才算成功（整页换掉不算）
+      if (before > 50 && after < Math.max(5, before * 0.2) &&
+          /下一步|存草稿|正文字数/.test(String(text))) return { ok: true, mode: 'cleared' };
     }
     return { ok: false, clicked: clicked, reason: '未检测到发布成功的页面反馈' };
   }

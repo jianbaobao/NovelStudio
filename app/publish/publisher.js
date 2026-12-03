@@ -100,6 +100,7 @@ class Publisher {
         attempt++;
         try {
           await driver.ensureChapterEditor(ch.index);
+          await driver.fillChapterSerial(ch.index);
           await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));
           emit({ type: 'phase', phase: 'typing', text: '开始逐字写入第 ' + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
 
