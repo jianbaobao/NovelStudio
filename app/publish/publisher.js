@@ -31,7 +31,17 @@ class Publisher {
     let doneChars = 0;
     const started = Date.now();
 
-    // 0. 先进入这本书的章节页（番茄的编辑器挂在具体作品下，不进作品就找不到「新建章节」）
+    // 0. 先确认已登录（没登录时后面每一步都会莫名其妙失败，不如在这里停下来等你）
+    if (typeof driver.openWorkbench === 'function') {
+      emit({ type: 'phase', phase: 'login', text: '检查作者后台登录状态…' });
+      try {
+        await driver.openWorkbench({ isAborted: () => signal && signal.aborted });
+      } catch (e) {
+        throw new Error('登录检查失败：' + e.message);
+      }
+    }
+
+    // 0.5 再进入这本书的章节页（番茄的编辑器挂在具体作品下，不进作品就找不到「新建章节」）
     if (typeof driver.openBook === 'function') {
       const entered = await driver.openBook(project.meta, { isAborted: () => signal && signal.aborted }).catch((e) => {
         emit({ type: 'warn', text: '进入作品失败：' + e.message });
