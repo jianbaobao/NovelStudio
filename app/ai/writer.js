@@ -1,5 +1,5 @@
 'use strict';
-const { truncate, countWords, sleep } = require('../util/core.js');
+const { truncate, countWords, sleep, sanitizeContent } = require('../util/core.js');
 
 class Writer {
   constructor({ ai, projects, training, knowledge, settings, logger }) {
@@ -140,7 +140,8 @@ class Writer {
         // 实时 token 统计：约 5 次/秒，界面上的 tok/s 靠它刷新
         onProgress: (u) => { this.emit(onEvent, Object.assign({ type: 'usage', index: index }, u)); },
       });
-      const content = res.content;
+      // 模型偶尔会把「不要写章节号/字数控制在…」这类提示词抄进正文，这里统一清掉
+      const content = sanitizeContent(res.content);
       const w = countWords(content);
       const cleanTitle = String(item.title || '').replace(/^\s*第[0-9一二三四五六七八九十百千]+章[\s　:：、.·-]*/, '').trim();
       this.projects.upsertChapter(projectId, {

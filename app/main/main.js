@@ -624,14 +624,25 @@ app.whenReady().then(async () => {
     try {
       const mod = require(pickerMode ? '../../tests/picker.cjs' : '../../tests/harness.cjs');
       const runE2E = pickerMode ? mod.runPicker : mod.runE2E;
+      // 看门狗：任何一步卡死都不会让 CI / 自动化无限挂起
+      const budgetMs = Number(process.env.NS_E2E_TIMEOUT_MS || 0) || (pickerMode ? 300000 : 600000);
+      const watchdog = setTimeout(() => {
+        try { fs.appendFileSync(crashLog, 'TIMEOUT after ' + budgetMs + 'ms' + String.fromCharCode(10)); } catch (e) {}
+        console.log('E2E_TIMEOUT after ' + budgetMs + 'ms');
+        dump({ ok: false, fatal: 'e2e 超时（' + budgetMs + 'ms）' });
+        app.exit(4);
+      }, budgetMs);
+      if (watchdog.unref) watchdog.unref();
       mainWindow.webContents.once('did-finish-load', () => {
         runE2E({ app: app, mainWindow: mainWindow, ctx: ctx, getMock: () => mockHost, browser: browser, ensureMock: ensureMock })
           .then((r) => {
+            clearTimeout(watchdog);
             dump(r);
             console.log('E2E_RESULT ' + JSON.stringify(r));
             setTimeout(() => app.exit(r.ok ? 0 : 1), 400);
           })
           .catch((e) => {
+            clearTimeout(watchdog);
             dump({ ok: false, fatal: String((e && e.stack) || e) });
             console.log('E2E_FATAL ' + ((e && e.stack) || e));
             setTimeout(() => app.exit(2), 400);

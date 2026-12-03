@@ -55,7 +55,8 @@ function chapterPrompt({ ctx, outlineItem, targetWords, refs, prevTail }) {
     '2. ' + (ctx.style.perspective || '第三人称') + '，' + (ctx.style.pacing || '快节奏') + '，对话占比约 ' + Math.round((ctx.style.dialogueRatio || 0.35) * 100) + '%。',
     '3. 开篇 150 字内必须给出画面或冲突；结尾必须有钩子，不要总结陈词。',
     '4. 段落短，手机阅读友好，每段不超过 3 行。',
-    '5. 直接输出正文，不要写章节号、标题、分隔线，也不要任何解释。',
+    '5. 只输出小说正文本身：第一句就是故事内容，最后一句就是故事内容。',
+    '6. 禁止出现「第几章」「本章完」「字数」「以上」之类字样，禁止输出任何说明、提纲或自我点评。',
   ].filter(Boolean).join('\n');
 }
 

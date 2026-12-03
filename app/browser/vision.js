@@ -14,8 +14,14 @@ function ocrScript() {
   catch (e) { return path.join(__dirname, '..', 'debug', 'ocr.ps1'); }
 }
 
+const OCR_SUPPORTED = process.platform === 'win32';
+
 function runOcr(pngFile) {
   return new Promise(function (resolve, reject) {
+    if (!OCR_SUPPORTED) {
+      reject(new Error('当前系统（' + process.platform + '）不支持系统 OCR，视觉兜底已跳过'));
+      return;
+    }
     const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ocrScript(), '-Path', pngFile];
     const ps = spawn('powershell.exe', args, { windowsHide: true });
     let out = '';

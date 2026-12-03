@@ -2282,6 +2282,32 @@ it('typeHuman()：isAborted 可随时中断', async function () {
 });
 
 
+suite('util/core.js · 正文清洗');
+
+const CORE = req('util/core.js');
+
+it('sanitizeContent()：去掉模型回抄的写作要求', function () {
+  const raw = '雨从凌晨两点下到现在，没停过。\n不要写章节号、标题、分隔线，也不要任何解释。\n他站在门口，没进去。';
+  const out = CORE.sanitizeContent(raw);
+  assert.ok(out.indexOf('不要写章节号') < 0, '要求行被删除');
+  assert.ok(out.indexOf('雨从凌晨两点') >= 0 && out.indexOf('他站在门口') >= 0, '正文保留');
+});
+
+it('sanitizeContent()：去掉分隔线与「正文：」前缀', function () {
+  const out = CORE.sanitizeContent('正文：\n第一段。\n---\n第二段。\n\n\n\n第三段。');
+  assert.ok(out.indexOf('---') < 0, '分隔线被删除');
+  assert.ok(out.indexOf('正文：') < 0, '前缀被删除');
+  assert.equal(out.indexOf('\n\n\n'), -1, '不留三连空行');
+  assert.ok(out.indexOf('第一段') === 0, '首段在最前');
+});
+
+it('sanitizeContent()：正常长句里的「字数」不会被误删', function () {
+  const line = '他翻着户口本，上面写着姓名、年龄、字数不多的一行小楷。';
+  const out = CORE.sanitizeContent(line);
+  assert.equal(out, line, '长句保留完整');
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

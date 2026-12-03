@@ -9,8 +9,11 @@ const { humanClick } = require('../browser/human.js');
  * @param {string[]} texts 候选文案（按优先级）
  * @returns {Promise<string>} 命中的文案
  */
+const OCR_OK = process.platform === 'win32';
+
 async function clickText(wc, texts, opts) {
   opts = opts || {};
+  if (!OCR_OK) return '';
   const page = await vision.ocrPage(wc);
   const hit = vision.findLine(page.lines, texts);
   if (!hit) return '';
@@ -40,6 +43,7 @@ async function waitText(wc, texts, timeoutMs) {
  */
 async function enterByVision(wc, opts) {
   opts = opts || {};
+  if (!OCR_OK) return { ok: false, by: '', why: '非 Windows 系统，跳过视觉模式' };
   // 1) 直接有「章节管理」
   let by = await clickText(wc, ['章节管理'], { afterMs: 1800 }).catch(() => '');
   if (by) return { ok: true, by: '章节管理' };
@@ -58,6 +62,7 @@ async function enterByVision(wc, opts) {
 
 /** 进入章节编辑页：点「新建章节 / 写新章节 / 开始创作」 */
 async function openEditor(wc) {
+  if (!OCR_OK) return '';
   const by = await clickText(wc, ['新建章节', '写新章节', '新建章节 ', '开始创作', '继续创作'], { afterMs: 2200 }).catch(() => '');
   return by || '';
 }
