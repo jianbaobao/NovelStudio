@@ -355,6 +355,7 @@ async function runE2E(opts) {
     return params;
   });
 
+  let fqProject = null;
   /* ---------------- 6c. 番茄仿真站点：真实结构走一遍发布 ---------------- */
   await phase('fq:publish', async () => {
     // 1) 注册一个指向 /fq 的站点配置（结构与番茄作者后台一致）
@@ -398,10 +399,66 @@ async function runE2E(opts) {
     }
     const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
     const published = (st.chapters || []).filter(c => c.title === '雨夜');
+    fqProject = { id: pj.id };
     check('fq:publish', !!(last && last.status === 'done' && published.length === 1), {
       status: last && last.status, stage: last && last.stage, error: last && last.error,
       chapters: (st.chapters || []).map(c => ({ t: c.title, w: c.words, s: c.status })),
       logs: ((last && last.logs) || []).slice(-8).map(l => l.text),
+    });
+    return { id: pj.id };
+  });
+
+  /* ---------------- 6d. 重复发布应跳过（平台已有同名章节） ---------------- */
+  await phase('fq:dedupe', async () => {
+    const pj = fqProject;
+    if (!pj) { check('fq:dedupe', false, { reason: 'no project' }); return null; }
+    // 本地状态改回 written，模拟「本地以为没发、平台其实已发」
+    const cur = await api('project:get', pj.id);
+    const chs = (cur.chapters || []).map(c => Object.assign({}, c, { status: 'written' }));
+    await api('project:update', { id: pj.id, patch: { chapters: chs } });
+    await api('job:create', { type: 'publish', projectId: pj.id, platform: 'fqtest', chaptersPerRun: 1, createBook: false, fillMeta: false, typingSpeed: 40 });
+    const start = Date.now();
+    let last = null;
+    while (Date.now() - start < 120000) {
+      const list = await api('job:list');
+      if (list && list.length) {
+        last = list[list.length - 1];
+        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
+      }
+      await sleep(500);
+    }
+    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
+    const same = (st.chapters || []).filter(c => c.title === '雨夜');
+    const logs = ((last && last.logs) || []).map(l => l.text).join(' | ');
+    check('fq:dedupe', !!(last && last.status === 'done' && same.length === 1 && /跳过这一章/.test(logs)), {
+      status: last && last.status, count: same.length, logs: logs.slice(-160),
+    });
+    return { id: pj.id };
+  });
+
+  /* ---------------- 6e. 发布试跑：填了但不发 ---------------- */
+  await phase('fq:dryrun', async () => {
+    const pj = fqProject;
+    if (!pj) { check('fq:dryrun', false, { reason: 'no project' }); return null; }
+    const cur = await api('project:get', pj.id);
+    const chs = (cur.chapters || []).concat([{ index: 99, title: '试跑章', content: '试跑内容。'.repeat(150), status: 'written' }]);
+    await api('project:update', { id: pj.id, patch: { chapters: chs } });
+    await api('job:create', { type: 'publish', projectId: pj.id, platform: 'fqtest', chaptersPerRun: 1, onlyIndex: 99, createBook: false, fillMeta: false, dryRunPublish: true, typingSpeed: 40 });
+    const start = Date.now();
+    let last = null;
+    while (Date.now() - start < 120000) {
+      const list = await api('job:list');
+      if (list && list.length) {
+        last = list[list.length - 1];
+        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
+      }
+      await sleep(500);
+    }
+    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
+    const dry = (st.chapters || []).filter(c => c.title === '试跑章');
+    const logs = ((last && last.logs) || []).map(l => l.text).join(' | ');
+    check('fq:dryrun', !!(last && last.status === 'done' && dry.length === 0 && /试跑模式不点发布/.test(logs)), {
+      status: last && last.status, published: dry.length, logs: logs.slice(-160),
     });
     return { id: pj.id };
   });
