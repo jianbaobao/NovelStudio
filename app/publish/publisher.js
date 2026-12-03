@@ -120,6 +120,13 @@ class Publisher {
           }
           this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords });
 
+          if (p && p.dryRunPublish) {
+            emit({ type: 'meta', text: '第' + ch.index + '章已填好，试跑模式不点发布' });
+            this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords, status: 'written' });
+            results.push({ index: ch.index, ok: true, mode: 'dry-run' });
+            doneChars += countWords(ch.content);
+            break;
+          }
           const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
           if (!res.ok) throw new Error(res.reason || '发布未确认');
 

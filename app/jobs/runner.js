@@ -226,7 +226,8 @@ class JobRunner extends EventEmitter {
       if (spec.onlyIndex) pending = pending.filter(c => c.index === spec.onlyIndex);
       pending = pending.slice(0, spec.chaptersPerRun || 99);
       if (!pending.length) throw new Error('没有待发布的章节');
-      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, fillMeta: !!spec.fillMeta, speed: spec.typingSpeed || 1 });
+      onEvent({ type: 'phase', phase: 'publish', text: spec.dryRunPublish ? '发布试跑：只填内容，不点发布' : '开始发布 ' + pending.length + ' 章' });
+      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, speed: spec.typingSpeed || 1 });
       return { published: res };
     }
 
@@ -277,7 +278,7 @@ class JobRunner extends EventEmitter {
           const res = await publisher.run({
             project: fresh, chapters: pending, driver: drv, onEvent,
             signal: signal, fillMeta: published === 0 && spec.fillBookMeta !== false,
-            speed: spec.typingSpeed || 1,
+            speed: spec.typingSpeed || 1, dryRunPublish: !!spec.dryRunPublish,
           });
           published += res.filter(r => r.ok).length;
         }

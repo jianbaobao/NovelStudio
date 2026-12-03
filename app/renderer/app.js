@@ -256,6 +256,7 @@ function jobPayload(type, extra) {
   const autoPublish = $('#autoPublish').checked;
   const autoCreateBook = $('#autoCreateBook') ? $('#autoCreateBook').checked : true;
   const dryRun = $('#dryRunCreate') ? $('#dryRunCreate').checked : false;
+  const dryRunPublish = $('#dryRunPublish') ? $('#dryRunPublish').checked : false;
   const batchMode = ($('#batchMode') && $('#batchMode').value) || 'each';
   const spec = Object.assign({
     type: type,
@@ -267,6 +268,7 @@ function jobPayload(type, extra) {
     autoPublish: autoPublish,
     createBook: autoCreateBook,
     dryRun: dryRun,
+    dryRunPublish: dryRunPublish,
     fillBookMeta: true,
     typingSpeed: ($('#typingSpeed') ? Number($('#typingSpeed').value) : 0) || (state.settings ? (state.settings.typing.speed || 1.8) : 1.8),
     direction: $('#direction').value,

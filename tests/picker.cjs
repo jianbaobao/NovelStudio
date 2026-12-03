@@ -219,6 +219,12 @@ async function runPicker(opts) {
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
 
+  // 4.4b000) 发布试跑开关存在
+  try {
+    const has = await js("!!document.getElementById('dryRunPublish')");
+    check('studio:dryrun-publish', !!has, { has: !!has });
+  } catch (e) { check('studio:dryrun-publish', false, e.message); }
+
   // 4.4b00) 环境自检卡片：点一下必须渲染出结果
   try {
     await js("(function(){ var b=document.querySelector('[data-view=settings]'); if(b) b.click(); return true; })()");
