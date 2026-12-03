@@ -2316,6 +2316,35 @@ it('sanitizeContent()：正常长句里的「字数」不会被误删', function
     assert.equal(s.indexOf('[class*=Slider]'), -1, '不再用裸 Slider 选择器');
   });
 
+suite('sites/driver.js · 页面脚本转义（防回归）');
+
+it('注入到页面的脚本里，正则必须写 \\\\s 而不是 \\s', function () {
+  const fs2 = require('fs');
+  const path2 = require('path');
+  const f = path2.join(__dirname, '..', 'app', 'sites', 'driver.js');
+  const lines = fs2.readFileSync(f, 'utf8').split(String.fromCharCode(10));
+  const BS = String.fromCharCode(92);
+  const SQ = String.fromCharCode(39);
+  const bad = [];
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const line = raw.trim();
+    const idx = line.indexOf('replace(/');
+    if (idx < 0) continue;
+    // 判定这一行里的正则是「页面脚本字符串」还是「Node 真实代码」
+    const isScriptLine = line.charAt(0) === SQ ||
+      line.indexOf('cdp.eval(') >= 0 || line.indexOf('executeJavaScript(') >= 0;
+    if (!isScriptLine) continue;
+    // 出现在这些调用之前的部分是 Node 代码，跳过
+    const callIdx = Math.max(line.indexOf('cdp.eval('), line.indexOf('executeJavaScript('));
+    const scriptStart = line.charAt(0) === SQ ? 0 : (callIdx >= 0 ? line.indexOf(SQ, callIdx) : -1);
+    if (idx < scriptStart) continue;
+    const after = line.slice(idx + 'replace(/'.length);
+    if (after.indexOf(BS + 's') === 0) bad.push((i + 1) + ': ' + line.slice(0, 60));
+  }
+  assert.deepEqual(bad, [], '页面脚本里的 \\s 必须转义，否则正则会变成 /s/ 只删字母 s');
+});
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

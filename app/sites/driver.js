@@ -242,7 +242,7 @@ class SiteDriver {
     // 试运行：把所有字段实际值读回来导出，不点提交（用于确认选择对不对）
     if (opts.dryRun) {
       const snapshot = await this.cdp.eval('(function(){' +
-        'var out={fields:[],selects:[],text:(document.body?document.body.innerText:"").replace(/\s+/g," ").slice(0,600)};' +
+        'var out={fields:[],selects:[],text:(document.body?document.body.innerText:"").replace(/\\s+/g," ").slice(0,600)};' +
         'var fs=document.querySelectorAll("input,textarea");' +
         'for(var i=0;i<fs.length;i++){var el=fs[i];var r=el.getBoundingClientRect();if(r.width<6)continue;' +
         'out.fields.push({ph:el.getAttribute("placeholder")||"",value:String(el.value||""),err:/error/.test(el.className||"")});}' +
@@ -726,9 +726,9 @@ class SiteDriver {
     if (t.length < 2) return false;
     const key = t.slice(0, Math.min(10, t.length));
     const hit = await this.cdp.eval('(function(k){' +
-      'var txt=(document.body?document.body.innerText:"").replace(/\s/g,"");' +
+      'var txt=(document.body?document.body.innerText:"").replace(/\\s/g,"");' +
       'var ins=document.querySelectorAll("input,textarea,[contenteditable=true]");' +
-      'for(var i=0;i<ins.length;i++){ var v=String(ins[i].value||ins[i].innerText||"").replace(/\s/g,""); if(v.indexOf(k)>=0) return false; }' +
+      'for(var i=0;i<ins.length;i++){ var v=String(ins[i].value||ins[i].innerText||"").replace(/\\s/g,""); if(v.indexOf(k)>=0) return false; }' +
       'return txt.indexOf(k)>=0; })(' + JSON.stringify(key) + ')').catch(function () { return false; });
     return !!hit;
   }
@@ -747,11 +747,11 @@ class SiteDriver {
       await sleep(1200);
       const key = t.slice(0, Math.min(8, t.length));
       const hit = await this.cdp.eval('(function(k){' +
-        'var txt=(document.body?document.body.innerText:"").replace(/\s/g,"");' +
+        'var txt=(document.body?document.body.innerText:"").replace(/\\s/g,"");' +
         'if(txt.indexOf(k)<0) return false;' +
         // 排除"新建/输入书名"这类输入框里的残留
         'var ins=document.querySelectorAll("input,textarea");' +
-        'for(var i=0;i<ins.length;i++){ if(String(ins[i].value||"").replace(/\s/g,"").indexOf(k)>=0) return false; }' +
+        'for(var i=0;i<ins.length;i++){ if(String(ins[i].value||"").replace(/\\s/g,"").indexOf(k)>=0) return false; }' +
         'return true; })(' + JSON.stringify(key) + ')').catch(function () { return false; });
       return !!hit;
     } catch (e) {
@@ -839,7 +839,7 @@ class SiteDriver {
         await this.cdp.wc.insertText(title);
         await sleep(260);
         const read = function () {
-          return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=title]\');return el?(el.textContent||"").replace(/\s/g,""):""})()').catch(function () { return ''; });
+          return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=title]\');return el?(el.textContent||"").replace(/\\s/g,""):""})()').catch(function () { return ''; });
         }.bind(this);
         let now = await read();
         this.emit({ type: 'meta', text: '章节名：' + (String(now).slice(0, 18) || '（空）') });
@@ -889,9 +889,21 @@ class SiteDriver {
       'return true; })()').catch(function () { return false; });
   }
 
+  /** 正文结尾是否与目标文本结尾一致（比纯字数更可靠地判断"写完整了没"） */
+  async bodyTail(tailKey) {
+    if (!tailKey) return true;
+    const got = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return "";' +
+      'var t=(el.tagName==="TEXTAREA"||el.tagName==="INPUT")?String(el.value||""):String(el.innerText||el.textContent||"");' +
+      'return t.replace(/\\s/g,"");})()').catch(function () { return ''; });
+    return String(got).indexOf(String(tailKey)) >= 0;
+  }
+
   /** 读正文当前字数 */
   async bodyLen() {
-    return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||el.value||"").replace(/\s/g,"").length})()').catch(function () { return 0; });
+    // 注意：textarea 的 innerText 是「初始文本」，不是当前值；必须优先取 value
+    return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;' +
+      'var t=(el.tagName==="TEXTAREA"||el.tagName==="INPUT")?String(el.value||""):String(el.innerText||el.textContent||"");' +
+      'return t.replace(/\\s/g,"").length})()').catch(function () { return 0; });
   }
 
   /**
@@ -966,18 +978,38 @@ class SiteDriver {
           refocus: () => this.refocusBody(), refocusEvery: 50,
         }, opts || {}), hooks).catch(function (e) { return { error: e.message }; });
 
-        // 读回校验：字数不足就分块整段补写（长文本一次性 insertText 容易半途丢字）
-        const need = want.replace(/\s/g, '').length;
+        // 读回校验：字数不足 / 明显重复 / 结尾对不上 → 分块整段补写
+        const flat = want.replace(/\s/g, '');
+        const need = flat.length;
+        const tailKey = flat.slice(-24);
         let got = await this.bodyLen();
+        let tailOk = await this.bodyTail(tailKey);
         this.emit({ type: 'meta', text: '正文写入：' + got + ' 字（目标 ' + need + ' 字）' });
-        for (let attempt = 1; attempt <= 2 && need > 50 && got < need * 0.9; attempt++) {
-          this.emit({ type: 'warn', text: '正文不足（' + got + '/' + need + '），第 ' + attempt + ' 次整段补写' });
+        for (let attempt = 1; attempt <= 1 && need > 50; attempt++) {
+          // 以「结尾是否一致」为准：字数会受编辑器分段/空格统计影响，结尾对上才说明真写完了
+          if (tailOk) break;
+          const short = got < need * 0.9;
+          const dup = got > need * 1.25;
+          const why = dup ? '疑似重复（' + got + '/' + need + '）' : (short ? '不足（' + got + '/' + need + '）' : '结尾不符（' + got + '/' + need + '）');
+          this.emit({ type: 'warn', text: '正文' + why + '，第 ' + attempt + ' 次整段重写' });
+          const diag = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return null;' +
+            'var t=(el.tagName==="TEXTAREA"||el.tagName==="INPUT")?String(el.value||""):String(el.innerText||el.textContent||"");' +
+            'return {n:t.length, head:t.slice(0,12), tail:t.slice(-12), tag:el.tagName};})()').catch(function () { return null; });
+          if (diag) this.emit({ type: 'meta', text: '诊断：DOM ' + diag.n + ' 字符 / ' + diag.tag + '，头「' + diag.head + '」尾「' + diag.tail + '」' });
+          const cmp = await this.cdp.eval('(function(w){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return null;' +
+            'var t=(el.tagName==="TEXTAREA"||el.tagName==="INPUT")?String(el.value||""):String(el.innerText||el.textContent||"");' +
+            'var a=t.replace(/\\s/g,""), b=w.replace(/\\s/g,""); var i=0; while(i<a.length&&i<b.length&&a[i]===b[i])i++;' +
+            'return {i:i, al:a.length, bl:b.length, aw:a.slice(Math.max(0,i-8),i+16), bw:b.slice(Math.max(0,i-8),i+16)};})(' + JSON.stringify(flat) + ')').catch(function () { return null; });
+          if (cmp) this.emit({ type: 'meta', text: '诊断：第 ' + cmp.i + ' 字开始不同（DOM ' + cmp.al + ' / 目标 ' + cmp.bl + '）DOM「' + cmp.aw + '」目标「' + cmp.bw + '」' });
           await this.fillBodyFast(want);
           await sleep(700);
           got = await this.bodyLen();
-          this.emit({ type: 'meta', text: '补写后：' + got + ' 字' });
+          tailOk = await this.bodyTail(tailKey);
+          this.emit({ type: 'meta', text: '重写后：' + got + ' 字' + (tailOk ? '，结尾一致' : '，结尾仍不一致') });
         }
-        if (need > 50 && got < need * 0.9) this.emit({ type: 'warn', text: '正文仍不完整（' + got + '/' + need + '），请检查编辑器是否限制了长度' });
+        if (need > 50 && !tailOk && got < need * 0.9) {
+          this.emit({ type: 'warn', text: '正文仍不完整（' + got + '/' + need + '），请检查编辑器是否限制了长度' });
+        }
         return res;
       } catch (e) {
         this.emit({ type: 'warn', text: '正文（视觉）写入失败：' + e.message });
