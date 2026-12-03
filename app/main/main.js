@@ -557,6 +557,80 @@ function registerIpc() {
     ctx.settings.patch({ publish: Object.assign({}, ctx.settings.get('publish'), { cover: f }) });
     return { ok: true, file: f };
   });
+  // 环境自检：把"能不能正常干活"的关键前置条件一次查清楚
+  handle('diag:run', async () => {
+    const out = [];
+    const add = (name, ok, detail) => out.push({ name: name, ok: !!ok, detail: String(detail || '') });
+    const fsx = require('fs');
+    const osx = require('os');
+
+    // 1) 数据目录可写
+    try {
+      const probe = path.join(ctx.dir, '.diag');
+      fsx.writeFileSync(probe, String(Date.now()));
+      fsx.unlinkSync(probe);
+      add('数据目录可写', true, ctx.dir);
+    } catch (e) { add('数据目录可写', false, e.message); }
+
+    // 2) 设置文件
+    try {
+      const s = ctx.settings.get();
+      add('配置文件正常', !!(s && s.ai), '服务商 ' + ((s.ai && s.ai.provider) || '-'));
+    } catch (e) { add('配置文件正常', false, e.message); }
+
+    // 3) AI 配置完整性（不实际请求，避免花钱）
+    try {
+      const prov = ctx.ai.current && ctx.ai.current();
+      const ok = !!(prov && prov.baseUrl && prov.model && (prov.apiKey || prov.protocol === 'offline' || /ollama|localhost|127.0.0.1/.test(String(prov.baseUrl))));
+      add('AI 服务配置', ok, prov ? (prov.name + ' · ' + prov.model + (ok ? '' : '（缺 Key 或地址，将走离线引擎）')) : '未配置');
+    } catch (e) { add('AI 服务配置', false, e.message); }
+
+    // 4) 训练库
+    try {
+      const docs = ctx.training.list() || [];
+      add('训练数据库', true, docs.length + ' 篇素材');
+    } catch (e) { add('训练数据库', false, e.message); }
+
+    // 5) 知识库挂载
+    try {
+      const roots = (ctx.knowledge && ctx.knowledge.listRoots && ctx.knowledge.listRoots()) || [];
+      add('知识库挂载', true, roots.length + ' 个目录');
+    } catch (e) { add('知识库挂载', false, e.message); }
+
+    // 6) 浏览器标签
+    try {
+      const st = browser.state();
+      add('内置浏览器', true, ((st && st.tabs) || []).length + ' 个标签');
+    } catch (e) { add('内置浏览器', false, e.message); }
+
+    // 7) OCR（视觉兜底）
+    try {
+      if (process.platform !== 'win32') { add('OCR 视觉兜底', true, '当前系统不支持，已自动跳过（不影响 DOM 方案）'); }
+      else {
+        const sp = require('../debug/ocrscript.js').scriptPath();
+        add('OCR 视觉兜底', fsx.existsSync(sp), sp);
+      }
+    } catch (e) { add('OCR 视觉兜底', false, e.message); }
+
+    // 8) 磁盘剩余空间
+    try {
+      const st2 = fsx.statfsSync ? fsx.statfsSync(ctx.dir) : null;
+      if (st2) {
+        const gb = (st2.bavail * st2.bsize) / (1024 * 1024 * 1024);
+        add('磁盘剩余空间', gb > 1, gb.toFixed(1) + ' GB');
+      } else { add('磁盘剩余空间', true, '系统不支持查询，跳过'); }
+    } catch (e) { add('磁盘剩余空间', true, '查询失败，跳过'); }
+
+    // 9) 封面配置
+    try {
+      const cover = ctx.settings.get('publish.cover', '');
+      if (!cover) add('封面图片', true, '未配置（建书时会跳过封面）');
+      else add('封面图片', fsx.existsSync(cover), cover);
+    } catch (e) { add('封面图片', false, e.message); }
+
+    return { at: Date.now(), items: out, okCount: out.filter(function (i) { return i.ok; }).length, total: out.length };
+  });
+
   handle('app:dataDir', () => ctx.dir);
   handle('app:openDataDir', () => { shell.openPath(ctx.dir); return tinytrue; });
   handle('app:quit', () => { setTimeout(() => app.quit(), 400); return true; });

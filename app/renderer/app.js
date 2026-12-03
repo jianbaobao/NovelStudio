@@ -1295,6 +1295,22 @@ function bind() {
   };
   const btnLogClear = $('#jobLogClear');
   if (btnLogClear) btnLogClear.onclick = () => { const box = $('#jobLog'); box.innerHTML = '<div class="job-log-empty">日志已清空</div>'; };
+  const diagBtn = $('#btnDiag');
+  if (diagBtn) diagBtn.onclick = async () => {
+    const out = $('#diagOut');
+    out.textContent = '检测中…';
+    try {
+      const r = await invoke('diag:run');
+      out.innerHTML = r.items.map(function (i) {
+        return '<div style="display:flex;gap:8px;align-items:flex-start;margin:2px 0">' +
+          '<span style="color:' + (i.ok ? 'var(--ok,#4ade80)' : 'var(--err,#f87171)') + '">' + (i.ok ? '✓' : '✗') + '</span>' +
+          '<span><b>' + i.name + '</b> · ' + i.detail + '</span></div>';
+      }).join('') + '<div style="margin-top:6px">通过 ' + r.okCount + ' / ' + r.total + '</div>';
+    } catch (e) {
+      out.textContent = '自检失败：' + e.message;
+    }
+  };
+
   const pickCover = $('#btnPickCover');
   if (pickCover) pickCover.onclick = async () => {
     try {

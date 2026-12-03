@@ -219,6 +219,14 @@ async function runPicker(opts) {
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
 
+  // 4.4b0) 环境自检
+  try {
+    const d = await js("window.api.invoke('diag:run')");
+    const info = (d && (d.data || d)) || {};
+    check('settings:diag', !!(info.items && info.items.length >= 6 && info.okCount >= 1),
+      { total: info.total, ok: info.okCount, names: (info.items || []).map(function (i) { return i.name; }).slice(0, 9) });
+  } catch (e) { check('settings:diag', false, e.message); }
+
   // 4.4b1) 打字速度选择器必须是合法档位
   try {
     const info = await js("(function(){ var s=document.getElementById('typingSpeed'); if(!s) return { missing:true }; var vals=[].map.call(s.options,function(o){return o.value;}); return { value:s.value, vals: vals, has: vals.indexOf(s.value)>=0 }; })()");
