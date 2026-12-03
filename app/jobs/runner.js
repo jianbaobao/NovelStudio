@@ -167,7 +167,8 @@ class JobRunner extends EventEmitter {
         tags: p0.meta.tags || [],
       };
       // 平台上已经有同名作品就不再重复建书（重复跑自动化时最常见的事故）
-      const already = await drv.findExistingBook(meta.title).catch(function () { return false; });
+      const platTitle = spec.platformTitle || (p0.run && p0.run.platformTitle) || '';
+      const already = await drv.findExistingBook(platTitle || meta.title).catch(function () { return false; });
       if (already) {
         onEvent({ type: 'meta', text: '平台已存在《' + meta.title + '》，跳过新建，直接复用' });
         projects.update(spec.projectId, { meta: Object.assign({}, p0.meta, { platformCreatedAt: p0.meta.platformCreatedAt || Date.now(), platformLanded: true }) });
@@ -230,7 +231,7 @@ class JobRunner extends EventEmitter {
       pending = pending.slice(0, spec.chaptersPerRun || 99);
       if (!pending.length) throw new Error('没有待发布的章节');
       onEvent({ type: 'phase', phase: 'publish', text: spec.dryRunPublish ? '发布试跑：只填内容，不点发布' : '开始发布 ' + pending.length + ' 章' });
-      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8) });
+      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8) });
       return { published: res };
     }
 

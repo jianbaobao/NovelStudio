@@ -219,6 +219,12 @@ async function runPicker(opts) {
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
 
+  // 4.4a998) 平台作品名输入框存在且能回填
+  try {
+    const has = await js("!!document.getElementById('platformTitle')");
+    check('studio:platform-title', !!has, { has: !!has });
+  } catch (e) { check('studio:platform-title', false, e.message); }
+
   // 4.4a999) 日志导出：无日志时应给出提示而不是报错；有日志应写文件
   try {
     await js("(function(){ var b=document.querySelector('[data-view=studio]'); if(b) b.click(); return true; })()");

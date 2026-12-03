@@ -163,6 +163,8 @@ function renderProject() {
   $('#direction').value = p.direction || '';
   $('#chaptersPerRun').value = p.run.chaptersPerRun || 3;
   $('#targetWords').value = String(p.run.targetWordsPerChapter || 2600);
+  const ptEl = $('#platformTitle');
+  if (ptEl) ptEl.value = (p.run && p.run.platformTitle) || '';
   const tsEl = $('#typingSpeed');
   if (tsEl) {
     const raw = (p.run && p.run.typingSpeed) || (state.settings && state.settings.typing && state.settings.typing.speed) || 1.8;
@@ -269,6 +271,7 @@ function jobPayload(type, extra) {
     createBook: autoCreateBook,
     dryRun: dryRun,
     dryRunPublish: dryRunPublish,
+    platformTitle: ($('#platformTitle') ? $('#platformTitle').value.trim() : ''),
     fillBookMeta: true,
     typingSpeed: ($('#typingSpeed') ? Number($('#typingSpeed').value) : 0) || (state.settings ? (state.settings.typing.speed || 1.8) : 1.8),
     direction: $('#direction').value,
@@ -279,6 +282,7 @@ function jobPayload(type, extra) {
     chaptersPerRun: spec.chaptersPerRun,
     targetWordsPerChapter: targetWords,
     typingSpeed: Number($('#typingSpeed') ? $('#typingSpeed').value : 0) || 1.8,
+    platformTitle: ($('#platformTitle') ? $('#platformTitle').value.trim() : ''),
     platform: platform,
     autoPublish: autoPublish,
   });

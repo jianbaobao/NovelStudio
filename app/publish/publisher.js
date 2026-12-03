@@ -43,7 +43,11 @@ class Publisher {
 
     // 0.5 再进入这本书的章节页（番茄的编辑器挂在具体作品下，不进作品就找不到「新建章节」）
     if (typeof driver.openBook === 'function') {
-      const entered = await driver.openBook(project.meta, { isAborted: () => signal && signal.aborted }).catch((e) => {
+      // 平台上的作品名可能和本地书名不同（改过名），允许用「平台作品名」覆盖
+      const metaForOpen = p.platformTitle
+        ? Object.assign({}, project.meta, { title: p.platformTitle })
+        : project.meta;
+      const entered = await driver.openBook(metaForOpen, { isAborted: () => signal && signal.aborted }).catch((e) => {
         emit({ type: 'warn', text: '进入作品失败：' + e.message });
         return false;
       });
@@ -155,7 +159,7 @@ class Publisher {
             await sleep(1200 * attempt);
             // 失败常见原因是「跑出了章节编辑页」：先尝试回到这本书的章节管理页，再重新进入
             try {
-              const back = await driver.openBook(project.meta, {});
+              const back = await driver.openBook(metaForOpen, {});
               if (!back) await driver.go(driver.cdp.wc.getURL());
             } catch (e2) {
               await driver.go(driver.cdp.wc.getURL()).catch(function () {});
