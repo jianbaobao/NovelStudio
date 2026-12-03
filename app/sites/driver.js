@@ -966,9 +966,17 @@ class SiteDriver {
       }
       throw new Error('未找到发布按钮（已尝试「下一步/发布/提交审核」）');
     }
-    // 第二步：可能还有确认弹层（发布确认 / 定时发布）
-    await sleep(1200);
-    const confirm = await clickByText(this.cdp, ['^确定$', '^确认发布$', '^发布$', '^确认$', '^提交$'], { maxLen: 6 }).catch(function () { return ''; });
+    // 第二步：番茄点「下一步」后会进「发布设置」页，要先选「立即发布」再点「发布」
+    await sleep(1500);
+    const pageText = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
+    if (/发布设置|定时发布|立即发布|章节发布/.test(String(pageText))) {
+      const immediate = await clickByText(this.cdp, ['^立即发布$', '^马上发布$', '^立即提交$'], { maxLen: 6 }).catch(function () { return ''; });
+      if (immediate) { this.emit({ type: 'meta', text: '发布设置：选择「' + immediate + '」' }); await sleep(900); }
+      const pub = await clickByText(this.cdp, ['^发布$', '^确认发布$', '^提交审核$', '^发布章节$'], { maxLen: 6 }).catch(function () { return ''; });
+      if (pub) { this.emit({ type: 'meta', text: '发布设置：点击「' + pub + '」' }); await sleep(1500); }
+    }
+    // 第三步：确认弹层
+    const confirm = await clickByText(this.cdp, ['^确定$', '^确认发布$', '^确认$', '^提交$'], { maxLen: 6 }).catch(function () { return ''; });
     if (confirm) { this.emit({ type: 'meta', text: '已确认「' + confirm + '」' }); await sleep(1500); }
     const start = Date.now();
     while (Date.now() - start < (opts.timeout || 30000)) {
@@ -976,7 +984,14 @@ class SiteDriver {
       const after = await this.currentWords().catch(() => before);
       const text = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(() => '');
       const urlNow = this.cdp.wc.getURL();
-      if (/发布成功|提交成功|已提交|保存成功|审核中/.test(text)) return { ok: true, mode: 'toast' };
+      if (/发布成功|提交成功|已提交|保存成功|审核中|审核中状态/.test(text)) {
+        // 回读校验：章节列表里应当能看到本章标题（看不到只提示，不判失败）
+        const t = String(opts.title || '').replace(/\s/g, '').slice(0, 8);
+        if (t && String(text).replace(/\s/g, '').indexOf(t) < 0) {
+          this.emit({ type: 'warn', text: '发布提示成功，但列表里暂时没看到「' + t + '」（可能是延迟刷新）' });
+        }
+        return { ok: true, mode: 'toast' };
+      }
       if (urlNow !== urlBefore) return { ok: true, mode: 'nav' };
       if (before > 50 && after < Math.max(5, before * 0.2)) return { ok: true, mode: 'cleared' };
     }
