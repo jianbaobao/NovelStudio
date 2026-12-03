@@ -174,12 +174,19 @@ class MockHost {
       'var sv=document.getElementById("tagSelect"), box=document.getElementById("tagOptions"), tag="";',
       'sv.onclick=function(){ box.hidden=!box.hidden; };',
       'box.querySelectorAll(".select-option").forEach(function(li){ li.onclick=function(){ tag=li.textContent; sv.textContent=tag; box.hidden=true; }; });',
+      'var chips=[];',
+      'document.getElementById("chipOpen").onclick=function(){ document.getElementById("chipModal").hidden=false; };',
+      'document.querySelectorAll(".chip").forEach(function(c){ c.onclick=function(){',
+      '  var i=chips.indexOf(c.textContent); if(i>=0){chips.splice(i,1); c.classList.remove("on");} else {chips.push(c.textContent); c.classList.add("on");}',
+      '  c.style.background = c.classList.contains("on") ? "#165dff" : ""; c.style.color = c.classList.contains("on") ? "#fff" : ""; }; });',
+      'document.getElementById("chipOk").onclick=function(){ document.getElementById("chipModal").hidden=true;',
+      '  document.getElementById("chipOpen").textContent = chips.length ? chips.join("、") : "请选择内容标签"; };',
       'document.getElementById("createNow").onclick=async function(){',
       '  var t=document.getElementById("bookName").value.trim();',
       '  if(!picked){ alert("请选择目标读者"); return; }',
       '  if(!t){ alert("请输入书本名称"); return; }',
       '  var body={title:t, synopsis:document.getElementById("desc").value.trim(),',
-      '    protagonist:document.getElementById("hero").value.trim(), tags:tag};',
+      '    protagonist:document.getElementById("hero").value.trim(), tags:tag, contentTags:chips.join(",")};',
       '  var r=await fetch("/api/book",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});',
       '  await r.json();',
       '  location.href="/fq/author";',
@@ -192,6 +199,15 @@ class MockHost {
       '<div class="form-item" style="margin:14px 0"><label>目标读者</label><span class="opt" data-v="男频">男频</span> <span class="opt" data-v="女频">女频</span></div>' +
       '<div class="form-item" style="margin:14px 0"><label>阅读标签</label><div class="select-view" id="tagSelect" style="display:inline-block;min-width:160px;border:1px solid #e5e6eb;border-radius:6px;padding:6px 10px;cursor:pointer">请选择</div>' +
       '<ul id="tagOptions" hidden style="list-style:none;margin:6px 0;padding:0;border:1px solid #e5e6eb;border-radius:6px">' + opts + '</ul></div>' +
+      '<div class="form-item" style="margin:14px 0"><label>内容标签</label>' +
+      '<div class="select-view" id="chipOpen" style="display:inline-block;min-width:180px;border:1px solid #e5e6eb;border-radius:6px;padding:6px 10px;cursor:pointer">请选择内容标签</div>' +
+      '<div id="chipModal" class="arco-modal" hidden style="margin-top:8px;border:1px solid #e5e6eb;border-radius:8px;padding:12px;background:#fafbfc;width:520px;min-height:220px">' +
+      '<div style="margin-bottom:8px"><b>情节</b></div>' +
+      '<div class="chips">' + ['打脸', '逆袭', '复仇', '扮猪吃虎'].map(t => '<span class="chip" style="display:inline-block;border:1px solid #e5e6eb;border-radius:14px;padding:4px 12px;margin:4px;cursor:pointer">' + t + '</span>').join('') + '</div>' +
+      '<div style="margin:10px 0 8px"><b>人设</b></div>' +
+      '<div class="chips">' + ['天才', '腹黑', '隐忍', '冷面'].map(t => '<span class="chip" style="display:inline-block;border:1px solid #e5e6eb;border-radius:14px;padding:4px 12px;margin:4px;cursor:pointer">' + t + '</span>').join('') + '</div>' +
+      '<div style="margin-top:10px;text-align:right"><button id="chipOk" style="padding:6px 14px">确认</button></div>' +
+      '</div></div>' +
       '<div class="form-item" style="margin:14px 0"><label>主角名</label><input id="hero" placeholder="请输入主角名" maxlength="5"></div>' +
       '<div class="form-item" style="margin:14px 0"><label>作品简介</label><textarea id="desc" rows="4" placeholder="请输入作品简介（50-500字）"></textarea></div>' +
       '<div style="margin-top:16px"><button id="createNow">立即创建</button></div>' +
@@ -284,6 +300,7 @@ class MockHost {
       synopsis: b.synopsis || '',
       protagonist: b.protagonist || '',
       tags: b.tags || '',
+      contentTags: b.contentTags || '',
       createdAt: Date.now(),
     };
     this.state.books.push(book);

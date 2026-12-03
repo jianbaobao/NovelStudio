@@ -24,7 +24,16 @@ class Cdp {
   }
   send(method, params) {
     this.attach();
-    return this.wc.debugger.sendCommand(method, params || {});
+    const call = this.wc.debugger.sendCommand(method, params || {});
+    // CDP 调用本身没有超时：页面导航/渲染进程繁忙时可能永远不返回，
+    // 上层就会像卡死一样。这里统一兜底，超时直接拒绝。
+    const limit = this.timeoutMs || 20000;
+    let timer = null;
+    const guard = new Promise(function (_, reject) {
+      timer = setTimeout(function () { reject(new Error('CDP 超时（' + limit + 'ms）：' + method)); }, limit);
+      if (timer.unref) timer.unref();
+    });
+    return Promise.race([call, guard]).finally(function () { if (timer) clearTimeout(timer); });
   }
   async eval(fnOrExpr, ...args) {
     const expression = typeof fnOrExpr === 'function'

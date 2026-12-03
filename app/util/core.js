@@ -88,9 +88,21 @@ function sanitizeContent(text) {
     if (/^([-*_=—]{3,})$/.test(s)) continue;                 // 分隔线
     if (s.length <= 40 && META.test(s)) continue;             // 提示词回抄
     if (/^(正文|正文如下|章节正文)[:：]?$/.test(s)) continue;
-    out.push(line.replace(/^正文[:：]\s*/, ''));
+    // 首行缩进的全角空格、行尾空白都去掉（真人写网文不会到处都是空格）
+    let body = line.replace(/^正文[:：]\s*/, '').replace(/^[\s　]+/, '').replace(/[\s　]+$/, '');
+    out.push(body);
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  let text2 = out.join('\n');
+  // 段落之间不留空行：真人写小说基本是一行一段，不会每段之间空一行
+  text2 = text2.replace(/\n{2,}/g, '\n');
+  // 标点收敛：连续重复的标点合成一个，标点前后多余空格去掉
+  text2 = text2.replace(/[ \t　]+([，。！？；：、）】》”’])/g, '$1');
+  text2 = text2.replace(/([（【《“‘])[ \t　]+/g, '$1');
+  text2 = text2.replace(/([，。！？；：、])\1+/g, '$1');
+  text2 = text2.replace(/！{2,}/g, '！').replace(/？{2,}/g, '？');
+  // 「，。」这种标点连用收敛成句号
+  text2 = text2.replace(/[，、；：]+([。！？])/g, '$1');
+  return text2.trim();
 }
 
 /**

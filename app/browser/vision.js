@@ -26,14 +26,24 @@ function runOcr(pngFile) {
     const ps = spawn('powershell.exe', args, { windowsHide: true });
     let out = '';
     let err = '';
+    let settled = false;
+    // 硬超时：OCR 进程偶尔会因为 WinRT 初始化卡住不退出，必须自己兜底杀掉，
+    // 否则上层（点击 / 输入）会一直 await 下去，整个任务像卡死一样。
+    const timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      try { ps.kill(); } catch (e) {}
+      reject(new Error('OCR 超时（25 秒未返回）'));
+    }, 25000);
+    const done = function (fn, arg) { if (settled) return; settled = true; clearTimeout(timer); fn(arg); };
     ps.stdout.on('data', function (d) { out += d.toString('utf8'); });
     ps.stderr.on('data', function (d) { err += d.toString('utf8'); });
-    ps.on('error', reject);
+    ps.on('error', function (e) { done(reject, e); });
     ps.on('close', function () {
       const s = out.trim();
       const i = s.indexOf('{');
-      if (i < 0) { reject(new Error('OCR 无输出：' + (err || s).slice(0, 120))); return; }
-      try { resolve(JSON.parse(s.slice(i))); } catch (e) { reject(new Error('OCR 输出无法解析：' + s.slice(0, 120))); }
+      if (i < 0) { done(reject, new Error('OCR 无输出：' + (err || s).slice(0, 120))); return; }
+      try { done(resolve, JSON.parse(s.slice(i))); } catch (e) { done(reject, new Error('OCR 输出无法解析：' + s.slice(0, 120))); }
     });
   });
 }

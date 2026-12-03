@@ -484,8 +484,8 @@ async function runE2E(opts) {
     const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
     const made = (st.books || []).filter(b => b.title === '雾城清理人');
     const logs = ((last && last.logs) || []).map(l => l.text).join(' | ');
-    check('fq:createbook', !!(last && last.status === 'done' && made.length === 1 && String(made[0].protagonist || '').length > 0), {
-      status: last && last.status, made: made.map(b => ({ t: b.title, p: b.protagonist, tags: b.tags })), logs: logs.slice(-200),
+    check('fq:createbook', !!(last && last.status === 'done' && made.length === 1 && String(made[0].protagonist || '').length > 0 && String(made[0].contentTags || '').length > 0), {
+      status: last && last.status, made: made.map(b => ({ t: b.title, p: b.protagonist, tags: b.tags, chips: b.contentTags })), logs: logs.slice(-240),
     });
     return { id: pj.id };
   });

@@ -2413,6 +2413,38 @@ it('sanitizeChapterTitle()：空值安全', function () {
   assert.equal(CORE.sanitizeChapterTitle(undefined), '');
 });
 
+suite('util/core.js · 正文排版（像真人写的）');
+
+it('sanitizeContent()：去掉全角缩进与行尾空白', function () {
+  const out = CORE.sanitizeContent('　　雨点砸在铁皮上。   ');
+  assert.equal(out, '雨点砸在铁皮上。');
+});
+
+it('sanitizeContent()：段与段之间不留空行', function () {
+  const out = CORE.sanitizeContent('第一段。\n\n\n第二段。\n\n第三段。');
+  assert.equal(out, '第一段。\n第二段。\n第三段。');
+  assert.equal(out.indexOf('\n\n'), -1, '不能有空行');
+});
+
+it('sanitizeContent()：重复标点只留一个', function () {
+  assert.equal(CORE.sanitizeContent('没有人回答！！！'), '没有人回答！');
+  assert.equal(CORE.sanitizeContent('他抬头，，看见。。'), '他抬头，看见。');
+});
+
+it('sanitizeContent()：标点前后多余空格去掉', function () {
+  assert.equal(CORE.sanitizeContent('雨点砸在铁皮上 。'), '雨点砸在铁皮上。');
+  assert.equal(CORE.sanitizeContent('（ 沉默 ）'), '（沉默）');
+});
+
+it('sanitizeContent()：逗号紧跟句号会收敛成句号', function () {
+  assert.equal(CORE.sanitizeContent('他停下，。'), '他停下。');
+});
+
+it('sanitizeContent()：正常的对话与引号不受影响', function () {
+  const s = '“你确定要这么做？”对面的人压低声音，“没有回头的余地了。”';
+  assert.equal(CORE.sanitizeContent(s), s);
+});
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

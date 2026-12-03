@@ -22,7 +22,22 @@ class SiteDriver {
   base() { return (this.cfg.baseUrl || '').replace(/\/+$/, ''); }
 
   async go(url) {
-    await this.cdp.wc.loadURL(url);
+    // 真实站点上 loadURL 常被上一次导航打断（ERR_ABORTED -3），这里重试几次再放弃
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await this.cdp.wc.loadURL(url);
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        const aborted = /-3|ERR_ABORTED|aborted|Object has been destroyed/i.test(String(e && e.message || ''));
+        this.emit({ type: 'warn', text: '打开页面失败（第 ' + attempt + ' 次）：' + String(e && e.message || e).slice(0, 60) });
+        if (!aborted && attempt >= 2) break;
+        await sleep(800 * attempt);
+      }
+    }
+    if (lastErr) throw lastErr;
     await this.cdp.waitReady(30000);
     await sleep(400);
     // 番茄的「章节管理」等入口常用 target=_blank / window.open 新开窗口，
@@ -206,6 +221,7 @@ class SiteDriver {
       { key: 'title', labels: ['书本名称', '作品名称', '书名', '小说名'], kind: 'type', value: cleanTitle, sel: 'bookName' },
       { key: 'gender', labels: ['目标读者', '读者性别'], kind: 'radio', value: gender },
       { key: 'tag', labels: ['阅读标签', '作品标签', '分类'], kind: 'select', value: tagValues },
+      { key: 'chips', labels: ['内容标签'], kind: 'chips', value: tagValues },
       { key: 'hero', labels: ['主角名', '主角'], kind: 'type', value: (meta.protagonist && meta.protagonist.name) || '', sel: 'protagonist' },
       { key: 'desc', labels: ['作品简介', '简介', '作品介绍'], kind: 'type', value: String(meta.synopsis || '').slice(0, 500), sel: 'synopsis' },
     ];
@@ -220,6 +236,17 @@ class SiteDriver {
         if (t.kind === 'type') r = await ff.typeField(this, t.labels, t.value, this.sel(t.sel || ''));
         else if (t.kind === 'radio') r = await ff.chooseRadio(this, t.labels, t.value);
         else if (t.kind === 'select') r = await ff.chooseSelect(this, t.labels, t.value, this.sel('tags'));
+        else if (t.kind === 'chips') {
+          // 内容标签：点开弹层多选 chips（番茄是必填，但别的站点可能没有，没有就跳过）
+          const hasChips = await this.cdp.eval('(function(label){' +
+            'var ns=document.querySelectorAll("label,div,span");' +
+            'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length>1)continue;' +
+            'if((el.textContent||"").trim()===label){var r=el.getBoundingClientRect();if(r.width>4)return true;}}' +
+            'return false;})(' + JSON.stringify('内容标签') + ')').catch(function () { return false; });
+          if (!hasChips) { done[t.key] = true; continue; }
+          const cr = await this.pickChips('内容标签', t.value, 4).catch(function (e) { return { ok: false, picked: [], reason: e.message }; });
+          r = { ok: !!cr.ok, why: cr.ok ? ('已选 ' + cr.picked.join('、')) : (cr.reason || '未选上') };
+        }
         if (r.why === ('没找到字段 ' + t.labels[0]) || r.why === '没找到字段' || r.why === '没找到下拉') { continue; }
         acted++;
         if (r.ok) { done[t.key] = true; report.push(t.labels[0] + ':' + r.why); }
@@ -623,60 +650,100 @@ class SiteDriver {
   }
 
   /**
-   * 弹窗式多选标签（番茄「内容标签」）：点开 → 在弹层里按关键词选 chips → 点确认。
-   * 规则：情节/人设最多 4 个，情感最多 2 个，世界观最多 1 个；这里按关键词挑，挑不到就点前 2 个。
+   * 弹窗式多选标签（番茄「内容标签」）：点开 → 在「弹层范围内」按关键词选 chips → 点确认。
+   * 关键点：必须先锁定弹层容器，否则会把标签下拉里的「都市」也当成 chip 点掉。
    */
   async pickChips(labelText, candidates, maxPick) {
     const wc = this.cdp.wc;
     const human = require('../browser/human.js');
-    // 1) 打开弹窗：点「内容标签」这一行的选择控件
-    const open = await this.cdp.eval('(function(label){' +
-      'var all=document.querySelectorAll("div,span,label");' +
-      'for(var i=0;i<all.length;i++){var el=all[i];if(el.children.length>1)continue;' +
-      'if((el.textContent||"").trim()===label){var row=el.closest("[class*=item],[class*=field]")||el.parentElement;' +
-      'var ctl=row.querySelector("[class*=select],[class*=input],[class*=clickable]")||row; var r=ctl.getBoundingClientRect();' +
-      'if(r.width>10)return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};}}' +
-      'return null;})(' + JSON.stringify(String(labelText)) + ')').catch(function () { return null; });
-    if (!open) return { ok: false, picked: [], reason: '没找到「' + labelText + '」入口' };
-    await human.humanClick(wc, open.x, open.y);
-    await sleep(1200);
+    const label = String(labelText);
 
-    // 2) 读弹层里的 chips
-    const chips = await this.cdp.eval('(function(){' +
-      'var ns=document.querySelectorAll("div,span,li,button");' +
+    // 1) 点开这一行的选择控件
+    const open = await this.cdp.eval('(function(label){' +
+      'var ns=document.querySelectorAll("div,span,label");' +
+      'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length>1)continue;' +
+      'if((el.textContent||"").trim()!==label)continue;' +
+      'var row=el.closest("[class*=item],[class*=field]")||el.parentElement;' +
+      'var ctl=row.querySelector("[class*=select],[class*=input],[class*=clickable],button")||row;' +
+      'try{ctl.scrollIntoView({block:"center",behavior:"instant"});}catch(e){}' +
+      'var r=ctl.getBoundingClientRect(); if(r.width>10) return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};}' +
+      'return null;})(' + JSON.stringify(label) + ')').catch(function () { return null; });
+    if (!open) return { ok: false, picked: [], reason: '没找到入口' };
+    await human.humanClick(wc, open.x, open.y);
+    await sleep(1300);
+
+    // 2) 锁定弹层容器（可见、含 >=3 个短文本叶子节点，取面积最小）
+    const scopeOk = await this.cdp.eval('(function(){' +
+      'function vis(el){var r=el.getBoundingClientRect(); if(r.width<120||r.height<60) return false;' +
+      'var s=getComputedStyle(el); return s.visibility!=="hidden"&&s.display!=="none"&&Number(s.opacity)!==0;}' +
+      'function leaves(el){var n=0; var ns=el.querySelectorAll("span,li,button,div");' +
+      'for(var i=0;i<ns.length;i++){var x=ns[i]; if(x.children.length) continue;' +
+      'var t=(x.textContent||"").replace(/\\s+/g," ").trim(); if(t&&t.length<=8) n++;} return n;}' +
+      'var best=null,bestArea=1e18;' +
+      'var cands=document.querySelectorAll("[class*=modal],[class*=Modal],[class*=dialog],[class*=Dialog],[role=dialog],[class*=popup],[class*=Popup],[class*=drawer],[id*=modal],[id*=Modal],[id*=dialog],[id*=Dialog]");' +
+      'for(var i=0;i<cands.length;i++){var el=cands[i]; if(!vis(el)) continue; if(leaves(el)<3) continue;' +
+      'var r=el.getBoundingClientRect(); var a=r.width*r.height; if(a<bestArea){bestArea=a;best=el;}}' +
+      'var olds=document.querySelectorAll("[data-ns-chips]"); for(var k=0;k<olds.length;k++) olds[k].removeAttribute("data-ns-chips");' +
+      'if(best){ best.setAttribute("data-ns-chips","1"); return true; } return false;' +
+      '})()').catch(function () { return false; });
+    const SCOPE = scopeOk ? '[data-ns-chips]' : 'body';
+    // 弹层常常在屏幕外，先滚进视野，后面的坐标点击才有效
+    await this.cdp.eval('(function(sel){var el=document.querySelector(sel);' +
+      'if(el&&el.scrollIntoView){el.scrollIntoView({block:"center",behavior:"instant"});} return true;})(' + JSON.stringify(SCOPE) + ')').catch(function () { return false; });
+    await sleep(350);
+
+    // 3) 读候选 chips（只在弹层范围内）
+    const chips = await this.cdp.eval('(function(sel){' +
+      'var root=document.querySelector(sel)||document.body;' +
+      'var ns=root.querySelectorAll("span,li,button,div");' +
       'var out=[];' +
       'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length)continue;' +
-      'var t=(el.textContent||"").replace(/\\s+/g," ").trim();' +
-      'if(!t||t.length>6)continue;var r=el.getBoundingClientRect();' +
-      'if(r.width<20||r.height<16)continue;out.push(t);}' +
-      'return out.slice(0,120);})()').catch(function () { return []; });
-    if (!chips.length) return { ok: false, picked: [], reason: '弹窗里没有可选项' };
+      'var t=(el.textContent||"").replace(/\\s+/g," ").trim(); if(!t||t.length>8)continue;' +
+      'if(/^(确认|确定|取消|保存|下一步)$/.test(t))continue;' +
+      'var r=el.getBoundingClientRect(); if(r.width<20||r.height<14)continue;' +
+      'if(out.indexOf(t)<0) out.push(t);}' +
+      'return out.slice(0,120);})(' + JSON.stringify(SCOPE) + ')').catch(function () { return []; });
+    if (!chips.length) return { ok: false, picked: [], reason: '弹层里没有可选项' };
 
     const want = [];
     for (const c of (candidates || [])) {
       for (const chip of chips) {
-        if (chip.indexOf(String(c).slice(0, 4)) >= 0 && want.indexOf(chip) < 0) want.push(chip);
+        if (chip.indexOf(String(c).slice(0, 3)) >= 0 && want.indexOf(chip) < 0) want.push(chip);
       }
     }
     const limit = maxPick || 4;
     const pick = (want.length ? want : chips.slice(0, 2)).slice(0, limit);
 
-    // 3) 逐个点选（真实鼠标）
+    // 4) 逐个点选
     const picked = [];
     for (const name of pick) {
-      const pos = await this.cdp.eval('(function(name){var ns=document.querySelectorAll("div,span,li,button");' +
+      const pos = await this.cdp.eval('(function(sel,name){' +
+        'var root=document.querySelector(sel)||document.body;' +
+        'var ns=root.querySelectorAll("span,li,button,div");' +
         'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length)continue;' +
-        'var t=(el.textContent||"").replace(/\\s+/g," ").trim();if(t!==name)continue;' +
-        'var r=el.getBoundingClientRect();if(r.width<20||r.height<16)continue;' +
-        'return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};}return null;})(' + JSON.stringify(name) + ')').catch(function () { return null; });
+        'var t=(el.textContent||"").replace(/\\s+/g," ").trim(); if(t!==name)continue;' +
+        'var r=el.getBoundingClientRect(); if(r.width<20||r.height<14)continue;' +
+        'return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};} return null;' +
+        '})(' + JSON.stringify(SCOPE) + ',' + JSON.stringify(name) + ')').catch(function () { return null; });
       if (!pos) continue;
       await human.humanClick(wc, pos.x, pos.y);
       picked.push(name);
       await sleep(320);
     }
 
-    // 4) 确认
-    const conf = await clickByText(this.cdp, ['^确认$', '^确定$'], { maxLen: 4 }).catch(function () { return ''; });
+    // 5) 确认（优先点弹层里的确认按钮）
+    let conf = '';
+    if (scopeOk) {
+      const pos2 = await this.cdp.eval('(function(){' +
+        'var root=document.querySelector("[data-ns-chips]"); if(!root) return null;' +
+        'var ns=root.querySelectorAll("button,span,div");' +
+        'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length)continue;' +
+        'var t=(el.textContent||"").trim(); if(t!=="确认"&&t!=="确定")continue;' +
+        'var r=el.getBoundingClientRect(); if(r.width<20)continue;' +
+        'return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};} return null;})()').catch(function () { return null; });
+      if (pos2) { await human.humanClick(wc, pos2.x, pos2.y); conf = '确认'; }
+    }
+    if (!conf) conf = await clickByText(this.cdp, ['^确认$', '^确定$'], { maxLen: 4 }).catch(function () { return ''; });
     await sleep(800);
     return { ok: picked.length > 0, picked: picked, reason: conf ? '' : '没找到确认按钮' };
   }
@@ -795,7 +862,7 @@ class SiteDriver {
   async ensureChapterEditor(index) {
     if (await this.hasEditor()) return true;
     // 新建章节也可能触发验证
-    await this.waitCaptcha({ captchaTimeoutMs: 120000 }).catch(function () {});
+    await this.waitCaptcha({ captchaTimeoutMs: 60000 }).catch(function () {});
     // 先试纯视觉：OCR 找到「新建章节/写新章节」直接点
     try {
       const ocr = require('./ocrflow.js');

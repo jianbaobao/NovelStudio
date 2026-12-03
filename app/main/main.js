@@ -156,7 +156,7 @@ async function getDriver(projectId, platform, onEvent) {
   }
   const cdp = new Cdp(tab.view.webContents, ctx.logger);
   const driver = new SiteDriver({ cdp, site: key, cfg: Object.assign({}, cfg, { baseUrl: baseUrl }), settings: ctx.settings, logger: ctx.logger, emit: (e) => onEvent && onEvent(e) });
-  await driver.openWorkbench({ loginTimeoutMs: 600000, isAborted: () => false });
+  await driver.openWorkbench({ loginTimeoutMs: Number(process.env.NS_LOGIN_WAIT_MS || 600000), isAborted: () => false });
   return driver;
 }
 
@@ -688,6 +688,77 @@ app.whenReady().then(async () => {
     }).catch(function (e) { console.log('ANALYZE_ERR ' + ((e && e.stack) || e)); setTimeout(function () { app.exit(2); }, 200); });
     return;
   }
+  // 真机探针：用真实数据目录 + 真实平台，只做「进作品」这一步，不写任何内容
+  // 用法：NS_REAL_PROBE=1 electron . （可加 NS_PROBE_TITLE=书名 / NS_PROBE_PROJECT=项目id）
+  if (process.env.NS_REAL_PROBE) {
+    const probeDir0 = path.join(ctx.dir, 'probe');
+    let probeDone = false;
+    // 硬超时：真机探针最多跑 150 秒，卡住也要留下现场
+    const probeTimer = setTimeout(function () {
+      if (probeDone) return;
+      try {
+        fs.mkdirSync(probeDir0, { recursive: true });
+        fs.writeFileSync(path.join(probeDir0, 'real-probe-timeout.json'), JSON.stringify({ at: Date.now(), error: '超时（150s）' }, null, 2));
+      } catch (e) {}
+      console.log('REAL_PROBE_TIMEOUT');
+      app.exit(5);
+    }, Number(process.env.NS_PROBE_TIMEOUT_MS || 150000));
+    if (probeTimer.unref) probeTimer.unref();
+    (async () => {
+      const out = { at: Date.now(), dataDir: ctx.dir, steps: [] };
+      const dir = probeDir0;
+      try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
+      const t0 = Date.now();
+      const flush = function () {
+        try { fs.writeFileSync(path.join(probeDir0, 'real-probe.json'), JSON.stringify(out, null, 2)); } catch (e) {}
+      };
+      const mark = function (name, extra) {
+        out.steps.push(Object.assign({ step: name, ms: Date.now() - t0 }, extra || {}));
+        console.log('PROBE_STEP ' + name + ' @' + (Date.now() - t0) + 'ms');
+        flush();
+      };
+      try {
+        const list = ctx.projects.list() || [];
+        const pid = process.env.NS_PROBE_PROJECT || (list[0] && list[0].id);
+        const proj = pid ? ctx.projects.get(pid) : null;
+        const title = process.env.NS_PROBE_TITLE || (proj && proj.meta && proj.meta.title) || '';
+        out.project = pid; out.title = title;
+        const events = [];
+        const drv = await getDriver(pid, 'fanqie', function (e) {
+          try { events.push(Object.assign({ ms: Date.now() - t0 }, e)); } catch (err) {}
+          out.events = events.slice(-80);
+        });
+        mark('openWorkbench', { url: drv.cdp.wc.getURL() });
+        const entered = await drv.openBook({ title: title }, {}).catch(function (e) { out.openBookError = e.message; return false; });
+        mark('openBook', { ok: !!entered, url: drv.cdp.wc.getURL() });
+        await new Promise(function (r) { setTimeout(r, 3000); });
+        out.hasEditor = await drv.hasEditor().catch(function () { return false; });
+        const { DUMP_SCRIPT } = require('../debug/dump.js');
+        out.dump = await drv.cdp.eval(DUMP_SCRIPT).catch(function () { return null; });
+        out.shot = await drv.takeScreenshot(dir, 'real-probe');
+        out.pageText = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 1200);
+
+        // 第二阶段（可选）：点「新建章节」并识别编辑器里的标题/正文（不写任何内容）
+        if (process.env.NS_PROBE_EDITOR === '1') {
+          const ok = await drv.ensureChapterEditor(1).catch(function (e) { out.editorError = e.message; return false; });
+          mark('ensureChapterEditor', { ok: !!ok, url: drv.cdp.wc.getURL() });
+          await new Promise(function (r) { setTimeout(r, 3000); });
+          out.hasEditor2 = await drv.hasEditor().catch(function () { return false; });
+          out.els = await drv.pickChapterEls().catch(function (e) { return { error: e.message }; });
+          out.dump2 = await drv.cdp.eval(DUMP_SCRIPT).catch(function () { return null; });
+          out.shot2 = await drv.takeScreenshot(dir, 'real-probe-editor');
+        }
+      } catch (e) {
+        out.error = e.message;
+      }
+      try { fs.writeFileSync(path.join(dir, 'real-probe.json'), JSON.stringify(out, null, 2)); } catch (e) {}
+      probeDone = true;
+      console.log('REAL_PROBE ' + path.join(dir, 'real-probe.json'));
+      setTimeout(function () { app.exit(0); }, 400);
+    })();
+    return;
+  }
+
   // 中文应用菜单（Electron 默认是 File/Edit/View/Window/Help）
   try {
     require('./menu.js').installChineseMenu({
