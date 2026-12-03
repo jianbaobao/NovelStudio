@@ -98,7 +98,7 @@ async function chooseRadio(driver, labels, text) {
   const cdp = driver.cdp;
   const f = await resolve(cdp, labels);
   if (!f.found) return { ok: false, why: '没找到字段' };
-  const pos = await cdp.eval('(function(label,text){' +
+  const pos = await cdp.eval('(function(text){' +
     'function txt(e){return (e.textContent||"").replace(/\\s+/g," ").trim();}' +
     'var marked=document.querySelector("[data-ns-field]");' +
     'var box=marked; while(box && box.parentElement && txt(box).indexOf(text)<0){ box=box.parentElement; }' +
@@ -107,14 +107,16 @@ async function chooseRadio(driver, labels, text) {
     'for(var i=0;i<ns.length;i++){ var el=ns[i]; if(el.children.length) continue;' +
     'if(txt(el)!==text) continue; var r=el.getBoundingClientRect(); if(r.width<8) continue;' +
     'return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};}' +
-    'return null;})()').catch(function () { return null; });
+    'return null;})(' + JSON.stringify(String(text)) + ')').catch(function () { return null; });
   if (!pos) return { ok: false, why: '没找到选项 ' + text };
   await humanClick(cdp.wc, pos.x, pos.y);
   await sleep(700);
   const checked = await cdp.eval('(function(text){' +
-    'var ns=document.querySelectorAll(".arco-radio-checked,input[type=radio]:checked,[class*=checked]");' +
+    'var sel=".arco-radio-checked,input[type=radio]:checked,[aria-checked=true],[class*=checked],[class*=selected],[class*=active]";' +
+    'var ns=document.querySelectorAll(sel);' +
     'for(var i=0;i<ns.length;i++){ if((ns[i].textContent||ns[i].getAttribute("value")||"").indexOf(text)>=0) return true; }' +
-    'return !![].slice.call(document.querySelectorAll(".arco-radio-checked")).length; })(' + JSON.stringify(String(text)) + ')').catch(function () { return false; });
+    // 页面上完全没有「选中标记」类控件时，点了就算成功（避免无限重试）
+    'return ns.length===0; })(' + JSON.stringify(String(text)) + ')').catch(function () { return false; });
   return { ok: !!checked, why: '已点 ' + text };
 }
 

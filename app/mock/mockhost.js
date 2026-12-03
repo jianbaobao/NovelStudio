@@ -120,6 +120,7 @@ class MockHost {
     }
     // 番茄仿真站点
     if (p === '/fq' || p === '/fq/author') return this.html(res, this.fqAuthorPage());
+    if (p === '/fq/create') return this.html(res, this.fqCreatePage());
     const mFqManage = p.match(/^\/fq\/main\/writer\/chapter-manage\/([\w-]+)/);
     if (mFqManage) return this.html(res, this.fqManagePage(mFqManage[1]));
     const mFqEditor = p.match(/^\/fq\/main\/writer\/book\/([\w-]+)\/chapter$/);
@@ -162,6 +163,41 @@ class MockHost {
     ].join('');
   }
 
+  /** 建书页：字段名与真实番茄一致（书本名称 / 目标读者 / 阅读标签 / 主角名 / 作品简介） */
+  fqCreatePage() {
+    const opts = ['都市', '玄幻', '仙侠', '科幻', '悬疑'].map(t => '<li class="select-option">' + t + '</li>').join('');
+    const script = [
+      'var picked="";',
+      'document.querySelectorAll(".opt").forEach(function(el){ el.onclick=function(){ picked=el.getAttribute("data-v");',
+      '  document.querySelectorAll(".opt").forEach(function(x){x.classList.remove("on","checked");x.setAttribute("aria-checked","false")});',
+      '  el.classList.add("on","checked"); el.setAttribute("aria-checked","true"); }; });',
+      'var sv=document.getElementById("tagSelect"), box=document.getElementById("tagOptions"), tag="";',
+      'sv.onclick=function(){ box.hidden=!box.hidden; };',
+      'box.querySelectorAll(".select-option").forEach(function(li){ li.onclick=function(){ tag=li.textContent; sv.textContent=tag; box.hidden=true; }; });',
+      'document.getElementById("createNow").onclick=async function(){',
+      '  var t=document.getElementById("bookName").value.trim();',
+      '  if(!picked){ alert("请选择目标读者"); return; }',
+      '  if(!t){ alert("请输入书本名称"); return; }',
+      '  var body={title:t, synopsis:document.getElementById("desc").value.trim(),',
+      '    protagonist:document.getElementById("hero").value.trim(), tags:tag};',
+      '  var r=await fetch("/api/book",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});',
+      '  await r.json();',
+      '  location.href="/fq/author";',
+      '};',
+    ].join('');
+    return this.fqPage('创建作品·仿真',
+      '<div class="top"><span>番茄作家助手（仿真）</span><a href="/fq/author">返回</a></div>' +
+      '<div class="wrap"><div class="card"><h2>创建作品</h2>' +
+      '<div class="form-item" style="margin:14px 0"><label>书本名称</label><input id="bookName" placeholder="请输入书本名称" maxlength="15"></div>' +
+      '<div class="form-item" style="margin:14px 0"><label>目标读者</label><span class="opt" data-v="男频">男频</span> <span class="opt" data-v="女频">女频</span></div>' +
+      '<div class="form-item" style="margin:14px 0"><label>阅读标签</label><div class="select-view" id="tagSelect" style="display:inline-block;min-width:160px;border:1px solid #e5e6eb;border-radius:6px;padding:6px 10px;cursor:pointer">请选择</div>' +
+      '<ul id="tagOptions" hidden style="list-style:none;margin:6px 0;padding:0;border:1px solid #e5e6eb;border-radius:6px">' + opts + '</ul></div>' +
+      '<div class="form-item" style="margin:14px 0"><label>主角名</label><input id="hero" placeholder="请输入主角名" maxlength="5"></div>' +
+      '<div class="form-item" style="margin:14px 0"><label>作品简介</label><textarea id="desc" rows="4" placeholder="请输入作品简介（50-500字）"></textarea></div>' +
+      '<div style="margin-top:16px"><button id="createNow">立即创建</button></div>' +
+      '</div></div>', script);
+  }
+
   /** 作者后台首页：作品列表，卡片里有「章节管理」链接（真实站点就是这样） */
   fqAuthorPage() {
     const books = this.state.books.map(b => {
@@ -172,7 +208,9 @@ class MockHost {
     }).join('') || '<div class="muted">还没有作品</div>';
     return this.fqPage('番茄作家助手·仿真',
       '<div class="top"><span>番茄作家助手（仿真）</span><span class="muted">已登录</span></div>' +
-      '<div class="wrap"><div class="card"><h2>作品管理</h2>' + books + '</div></div>');
+      '<div class="wrap"><div class="card"><h2>作品管理</h2>' +
+      '<div style="margin:12px 0"><a href="/fq/create"><button>创建新书</button></a></div>' +
+      books + '</div></div>');
   }
 
   /** 章节管理页：列表 + 「新建章节」 */

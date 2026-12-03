@@ -463,6 +463,33 @@ async function runE2E(opts) {
     return { id: pj.id };
   });
 
+  /* ---------------- 6f. 番茄仿真站建书：字段名与真实一致 ---------------- */
+  await phase('fq:createbook', async () => {
+    const pj = await api('project:create', { name: '仿真建书作品' });
+    await api('project:update', {
+      id: pj.id,
+      patch: { meta: { title: '雾城清理人', synopsis: '冬至这天，雾城又少了一个人。'.repeat(4), protagonist: { name: '陆昭' }, tags: ['都市'], genre: '都市异能' } },
+    });
+    await api('job:create', { type: 'book', projectId: pj.id, platform: 'fqtest', createBook: true });
+    const start = Date.now();
+    let last = null;
+    while (Date.now() - start < 120000) {
+      const list = await api('job:list');
+      if (list && list.length) {
+        last = list[list.length - 1];
+        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
+      }
+      await sleep(400);
+    }
+    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
+    const made = (st.books || []).filter(b => b.title === '雾城清理人');
+    const logs = ((last && last.logs) || []).map(l => l.text).join(' | ');
+    check('fq:createbook', !!(last && last.status === 'done' && made.length === 1 && String(made[0].protagonist || '').length > 0), {
+      status: last && last.status, made: made.map(b => ({ t: b.title, p: b.protagonist, tags: b.tags })), logs: logs.slice(-200),
+    });
+    return { id: pj.id };
+  });
+
   /* ---------------- 7. 沙盒站点数据 + 项目章节状态 ---------------- */
   await phase('assert:mock-state', async () => {
     const host = getMock();
