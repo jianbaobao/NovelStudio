@@ -340,8 +340,12 @@ class AI {
         const retryable = !status || Number(status) >= 500 || Number(status) === 429;
         if (this.logger) this.logger.warn('ai', '调用失败(' + attempt + '/' + maxAttempts + ') [' + provider.name + ']：' + e.message);
         if (!retryable || attempt >= maxAttempts) break;
-        const wait = backoff[Math.min(attempt - 1, backoff.length - 1)];
-        if (this.logger) this.logger.info('ai', (wait / 1000) + ' 秒后重试…');
+        // 429 是限流：等得更久一点，并在日志里说清楚，免得用户以为是卡死
+        const baseWait = backoff[Math.min(attempt - 1, backoff.length - 1)];
+        const wait = Number(status) === 429 ? Math.max(baseWait, 15000 * attempt) : baseWait;
+        if (this.logger) {
+          this.logger.info('ai', (wait / 1000) + ' 秒后重试…' + (Number(status) === 429 ? '（接口限流，请稍候或换更低频的模型）' : ''));
+        }
         await sleep(wait);
       }
     }

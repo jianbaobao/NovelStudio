@@ -183,7 +183,8 @@ class JobRunner extends EventEmitter {
         onEvent({ type: 'warn', text: '规则流程失败：' + e.message });
       }
       // 规则流程没搞定 → 交给 AI 操作员根据页面实际情况自己点
-      if (!landed && !spec.dryRun && spec.useAgent !== false) {
+      const aiOffline = (() => { try { return ai.mode === 'offline'; } catch (e) { return true; } })();
+      if (!landed && !spec.dryRun && spec.useAgent !== false && !aiOffline) {
         const { PageAgent } = require('../sites/agent.js');
         onEvent({ type: 'phase', phase: 'book', text: 'AI 操作员接手：根据页面结构自动完成创建' });
         const agent = new PageAgent({ ai: this.deps.ai, driver: drv, emit: (e) => onEvent(e) });
@@ -198,6 +199,8 @@ class JobRunner extends EventEmitter {
         const res = await agent.run(goal, spec.agentSteps || 14);
         landed = !!res.ok;
         if (!landed) onEvent({ type: 'warn', text: 'AI 操作员未完成：' + (res.note || '') });
+      } else if (!landed && aiOffline) {
+        onEvent({ type: 'warn', text: '当前是离线引擎，AI 操作员无法接管；请配置大模型或手动完成建书' });
       }
       projects.update(spec.projectId, { meta: Object.assign({}, p0.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed }) });
       this.update(job, { stage: landed ? '作品已创建' : '已提交，等待确认', percent: 100 });
