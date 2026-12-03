@@ -467,7 +467,8 @@ class AI {
       this.lastUsage = {
         promptTokens: approxTokens(String(ctx.meta.title || '') + ' ' + String(outlineItem && outlineItem.goal || '')),
         completionTokens: outTokens,
-        cacheHit: 0, cacheMiss: 0, totalTokens: outTokens,
+        cacheHit: 0, cacheMiss: 0,
+        totalTokens: approxTokens(String(ctx.meta.title || '') + ' ' + String(outlineItem && outlineItem.goal || '')) + outTokens,
         estimated: true, source: 'offline', ms: ms,
         tps: Math.round((outTokens / (ms / 1000)) * 10) / 10,
         cacheHitRate: 0,

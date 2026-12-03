@@ -2242,6 +2242,46 @@ it('parseAction()：select / type / done 都能解析', function () {
 });
 
 
+suite('browser/typing.js · 长文输入防丢焦点');
+
+const TYPING = req('browser/typing.js');
+
+it('typeHuman()：按 refocusEvery 周期性调用 refocus（防止编辑器重渲染后丢焦点）', async function () {
+  let refocusCount = 0;
+  const typed = [];
+  const fakeCdp = {
+    insertText: async function (t) { typed.push(t); },
+    send: async function () {},
+    key: async function () {},
+  };
+  const text = '甲'.repeat(120);
+  const res = await TYPING.typeHuman(fakeCdp, text, {
+    baseDelayMs: 0, jitterMs: 0, mistakeRate: 0, punctuationPauseMs: 0, paragraphPauseMs: 0,
+    refocusEvery: 30, refocus: async function () { refocusCount++; },
+  }, {});
+  assert.equal(res.typed, 120, '全部输入');
+  assert.equal(typed.length, 120, '每个字符都插入');
+  assert.ok(refocusCount >= 3, '120 字 / 每 30 字重聚焦 → 至少 3 次，实际 ' + refocusCount);
+});
+
+it('typeHuman()：没有 refocus 选项时也能正常跑（向后兼容）', async function () {
+  const fakeCdp = { insertText: async function () {}, send: async function () {}, key: async function () {} };
+  const res = await TYPING.typeHuman(fakeCdp, '测试文本', { baseDelayMs: 0, jitterMs: 0, mistakeRate: 0 }, {});
+  assert.equal(res.typed, 4, '四个字符');
+  assert.equal(res.aborted, false);
+});
+
+it('typeHuman()：isAborted 可随时中断', async function () {
+  const fakeCdp = { insertText: async function () {}, send: async function () {}, key: async function () {} };
+  let n = 0;
+  const res = await TYPING.typeHuman(fakeCdp, '一二三四五六七八', { baseDelayMs: 0, jitterMs: 0, mistakeRate: 0 }, {
+    isAborted: function () { return ++n > 3; },
+  });
+  assert.equal(res.aborted, true, '被中断');
+  assert.ok(res.typed < 8, '没有输完，实际 ' + res.typed);
+});
+
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

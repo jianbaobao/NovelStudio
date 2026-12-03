@@ -546,6 +546,17 @@ function registerIpc() {
   });
   handle('app:mockState', async () => (mockHost ? mockHost.state : null));
   handle('app:logs', () => ctx.logger.tail(200));
+  handle('cover:pick', async () => {
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: '选择封面图片（建议 600×800 的 jpg/png）',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+    });
+    if (!r || r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false };
+    const f = r.filePaths[0];
+    ctx.settings.patch({ publish: Object.assign({}, ctx.settings.get('publish'), { cover: f }) });
+    return { ok: true, file: f };
+  });
   handle('app:dataDir', () => ctx.dir);
   handle('app:openDataDir', () => { shell.openPath(ctx.dir); return tinytrue; });
   handle('app:quit', () => { setTimeout(() => app.quit(), 400); return true; });

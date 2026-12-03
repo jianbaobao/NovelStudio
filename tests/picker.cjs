@@ -219,6 +219,12 @@ async function runPicker(opts) {
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
 
+  // 4.4b1) 打字速度选择器必须是合法档位
+  try {
+    const info = await js("(function(){ var s=document.getElementById('typingSpeed'); if(!s) return { missing:true }; var vals=[].map.call(s.options,function(o){return o.value;}); return { value:s.value, vals: vals, has: vals.indexOf(s.value)>=0 }; })()");
+    check('studio:typing-speed', !!(info && !info.missing && info.has), info);
+  } catch (e) { check('studio:typing-speed', false, e.message); }
+
   // 4.4b2) target=_blank 链接必须在当前标签页打开（番茄的「章节管理」就是这种）
   // 4.4b2) target=_blank 链接必须在当前标签页打开（番茄的「章节管理」就是这种）
   try {

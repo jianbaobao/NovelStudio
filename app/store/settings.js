@@ -39,9 +39,11 @@ const DEFAULTS = {
     burstPauseMs: 900,
     firstFocusDelayMs: 700,
     afterTypeDelayMs: 1200,
+    speed: 1.8,
   },
   publish: {
     platform: 'mock',
+    cover: '',
     autoPublish: true,
     saveDraftFirst: false,
     chapterGapMs: 2600,

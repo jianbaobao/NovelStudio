@@ -233,6 +233,12 @@ class SiteDriver {
     this.emit({ type: 'meta', text: '填表结果：' + (report.join('，') || '无字段填入') });
     if (okCount < 2) throw new Error('建书表单只填成功 ' + okCount + ' 项，请检查页面');
     const filledTotal = okCount;
+    // 封面（番茄必填链路的一环；配置了才上传）
+    if (opts.cover) {
+      const cv = await this.uploadCover(opts.cover).catch(function (e) { return { ok: false, why: e.message }; });
+      this.emit({ type: cv.ok ? 'meta' : 'warn', text: '封面上传：' + (cv.ok ? '成功' : cv.why) });
+    }
+
     // 试运行：把所有字段实际值读回来导出，不点提交（用于确认选择对不对）
     if (opts.dryRun) {
       const snapshot = await this.cdp.eval('(function(){' +
@@ -668,6 +674,42 @@ class SiteDriver {
     return { ok: picked.length > 0, picked: picked, reason: conf ? '' : '没找到确认按钮' };
   }
 
+  /**
+   * 上传封面：点「选择封面」→ 找到 file input → 通过 CDP 设置文件 → 点确认。
+   * 番茄要求封图为 600×800 左右的 jpg/png。
+   */
+  async uploadCover(filePath, opts) {
+    opts = opts || {};
+    if (!filePath) return { ok: false, why: '没有配置封面图片' };
+    const fs = require('fs');
+    if (!fs.existsSync(filePath)) return { ok: false, why: '封面文件不存在：' + filePath };
+    const wc = this.cdp.wc;
+
+    // 有些站点的 file input 常驻在 DOM 里（隐藏），直接设置即可
+    const hasInput = await this.cdp.eval('(function(){var fs=document.querySelectorAll(\'input[type=file]\');return fs.length})()').catch(function () { return 0; });
+    if (!hasInput) {
+      const by = await clickByText(this.cdp, ['选择封面', '上传封面', '点击上传', '选择图片'], { maxLen: 10 }).catch(function () { return ''; });
+      if (by) { this.emit({ type: 'meta', text: '已点击「' + by + '」' }); await sleep(1200); }
+    }
+    const idx = await this.cdp.eval('(function(){var fs=document.querySelectorAll(\'input[type=file]\');return fs.length})()').catch(function () { return 0; });
+    if (!idx) return { ok: false, why: '页面上没有文件选择控件' };
+
+    // 用 CDP 直接把文件塞进第一个 file input（绕过系统对话框）
+    await this.cdp.attach();
+    const doc = await this.cdp.send('DOM.getDocument', { depth: -1 });
+    const q = await this.cdp.send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: 'input[type=file]' });
+    if (!q || !q.nodeId) return { ok: false, why: '定位文件控件失败' };
+    await this.cdp.send('DOM.setFileInputFiles', { files: [filePath], nodeId: q.nodeId });
+    this.emit({ type: 'meta', text: '已选择封面：' + require('path').basename(filePath) });
+    await sleep(2500);
+
+    // 关掉裁剪/预览弹层
+    const okBtn = await clickByText(this.cdp, ['^确认$', '^确定$', '^完成$', '^保存$', '^使用$'], { maxLen: 6 }).catch(function () { return ''; });
+    if (okBtn) this.emit({ type: 'meta', text: '封面弹层已确认「' + okBtn + '」' });
+    await sleep(1500);
+    return { ok: true, why: '已上传' };
+  }
+
   /** 推断目标读者：题材/标签里出现女频词就是女频，其余按男频 */
   guessGender(meta) {
     if (!meta) return '';
@@ -784,6 +826,18 @@ class SiteDriver {
     }
   }
 
+  /** 把焦点和光标恢复到正文末尾（编辑器重渲染后继续输入用） */
+  async refocusBody() {
+    await this.pickChapterEls().catch(function () { return null; });
+    return this.cdp.eval('(function(){' +
+      'var el=document.querySelector(\'[data-ns-chap=body]\');' +
+      'if(!el) return false;' +
+      'el.focus();' +
+      'try{ var r=document.createRange(); r.selectNodeContents(el); r.collapse(false);' +
+      'var s=window.getSelection(); s.removeAllRanges(); s.addRange(r); }catch(e){}' +
+      'return true; })()').catch(function () { return false; });
+  }
+
   /** 读正文当前字数 */
   async bodyLen() {
     return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||el.value||"").replace(/\s/g,"").length})()').catch(function () { return 0; });
@@ -858,6 +912,7 @@ class SiteDriver {
           punctuationPauseMs: typing.punctuationPauseMs, paragraphPauseMs: typing.paragraphPauseMs,
           mistakeRate: typing.mistakeRate, burstEvery: typing.burstEvery, burstPauseMs: typing.burstPauseMs,
           speed: typing.speed || 1, focusDelayMs: typing.firstFocusDelayMs,
+          refocus: () => this.refocusBody(), refocusEvery: 50,
         }, opts || {}), hooks).catch(function (e) { return { error: e.message }; });
 
         // 读回校验：字数不足就分块整段补写（长文本一次性 insertText 容易半途丢字）

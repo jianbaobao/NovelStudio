@@ -163,6 +163,17 @@ function renderProject() {
   $('#direction').value = p.direction || '';
   $('#chaptersPerRun').value = p.run.chaptersPerRun || 3;
   $('#targetWords').value = String(p.run.targetWordsPerChapter || 2600);
+  const tsEl = $('#typingSpeed');
+  if (tsEl) {
+    const raw = (p.run && p.run.typingSpeed) || (state.settings && state.settings.typing && state.settings.typing.speed) || 1.8;
+    const n = Number(raw);
+    const v = String(Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 1.8);
+    if (!Array.prototype.some.call(tsEl.options, (o) => o.value === v)) {
+      const o = document.createElement('option');
+      o.value = v; o.textContent = v + '×'; tsEl.appendChild(o);
+    }
+    tsEl.value = v;
+  }
   $('#platform').value = p.run.platform || 'mock';
   $('#autoPublish').checked = !!p.run.autoPublish;
 
@@ -257,7 +268,7 @@ function jobPayload(type, extra) {
     createBook: autoCreateBook,
     dryRun: dryRun,
     fillBookMeta: true,
-    typingSpeed: state.settings ? (state.settings.typing.speed || 1) : 1,
+    typingSpeed: ($('#typingSpeed') ? Number($('#typingSpeed').value) : 0) || (state.settings ? (state.settings.typing.speed || 1.8) : 1.8),
     direction: $('#direction').value,
   }, extra || {});
   // 创作台参数写回项目：否则任务过程中的 refreshProject() → renderProject()
@@ -265,6 +276,7 @@ function jobPayload(type, extra) {
   p.run = Object.assign({}, p.run, {
     chaptersPerRun: spec.chaptersPerRun,
     targetWordsPerChapter: targetWords,
+    typingSpeed: Number($('#typingSpeed') ? $('#typingSpeed').value : 0) || 1.8,
     platform: platform,
     autoPublish: autoPublish,
   });
@@ -1119,6 +1131,8 @@ async function renderSitePanel() {
   $('#siteBase').value = cfg.baseUrl || '';
   $('#siteLogin').value = cfg.loginPath || '';
   $('#siteWorkbench').value = cfg.workbenchPath || '';
+  const coverEl = $('#coverPath');
+  if (coverEl) coverEl.value = (state.settings && state.settings.publish && state.settings.publish.cover) || '';
   const sels = cfg.selectors || {};
   const table = $('#selTable');
   table.innerHTML = SEL_FIELDS.map(function (f) {
@@ -1281,6 +1295,14 @@ function bind() {
   };
   const btnLogClear = $('#jobLogClear');
   if (btnLogClear) btnLogClear.onclick = () => { const box = $('#jobLog'); box.innerHTML = '<div class="job-log-empty">日志已清空</div>'; };
+  const pickCover = $('#btnPickCover');
+  if (pickCover) pickCover.onclick = async () => {
+    try {
+      const r = await invoke('cover:pick');
+      if (r && r.ok) { $('#coverPath').value = r.file; toast('已选择封面', 'ok'); }
+    } catch (e) { toast('选择封面失败：' + e.message, 'err'); }
+  };
+
   const recBtn = $('#btnMacroRec');
   const stopBtn = $('#btnMacroStop');
   if (recBtn) recBtn.onclick = async () => {

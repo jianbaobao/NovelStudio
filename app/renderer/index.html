@@ -91,6 +91,16 @@
                 </select>
               </div>
               <div class="field">
+                <label>打字速度</label>
+                <select id="typingSpeed" class="input">
+                  <option value="0.8">0.8× · 最像人（慢）</option>
+                  <option value="1.2">1.2×</option>
+                  <option value="1.8" selected>1.8× · 推荐</option>
+                  <option value="3">3× 快</option>
+                  <option value="6">6× 极快</option>
+                </select>
+              </div>
+              <div class="field">
                 <label>发布节奏</label>
                 <select id="batchMode" class="input">
                   <option value="each">边写边发（每章写完立即上架）</option>
@@ -324,6 +334,13 @@
               <div class="field"><label>工作台路径 workbenchPath</label><input class="input" id="siteWorkbench"></div>
             </div>
             <div class="sel-table" id="selTable"></div>
+            <div class="field" style="margin-top:10px">
+              <label>封面图片（建书用，留空则跳过）</label>
+              <div style="display:flex;gap:8px">
+                <input class="input" id="coverPath" placeholder="未选择" readonly style="flex:1">
+                <button class="btn ghost small" id="btnPickCover">选择图片</button>
+              </div>
+            </div>
             <div class="row-actions" style="margin-top:10px;display:flex;gap:8px">
               <button class="btn ghost small" id="btnMacroRec">录制上传流程</button>
               <button class="btn ghost small" id="btnMacroStop" hidden>停止录制</button>

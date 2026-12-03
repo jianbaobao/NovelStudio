@@ -168,8 +168,9 @@ class JobRunner extends EventEmitter {
       };
       onEvent({ type: 'phase', phase: 'book', text: '开始新建《' + meta.title + '》并填写基本信息…' });
       let landed = false;
+      const cover = spec.cover || (this.deps.settings && this.deps.settings.get('publish.cover', '')) || '';
       try {
-        landed = await drv.createBook(meta, { isAborted: () => job.cancelRequested || signal.aborted, dryRun: !!spec.dryRun });
+        landed = await drv.createBook(meta, { isAborted: () => job.cancelRequested || signal.aborted, dryRun: !!spec.dryRun, cover: cover });
       } catch (e) {
         onEvent({ type: 'warn', text: '规则流程失败：' + e.message });
       }

@@ -45,8 +45,14 @@ async function typeHuman(cdp, text, options, hooks) {
   let typed = 0;
   const wrongPool = '的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动';
 
+  const refocusEvery = opt.refocusEvery === undefined ? 60 : opt.refocusEvery;
   for (let i = 0; i < chars.length; i++) {
     if (hooks.isAborted && hooks.isAborted()) return { typed: typed, aborted: true };
+    // 编辑器（React/ProseMirror）长文输入时会重渲染并丢失焦点，
+    // 定期把焦点和光标恢复到末尾，否则后续字符全部写不进去。
+    if (opt.refocus && refocusEvery > 0 && i > 0 && i % refocusEvery === 0) {
+      try { await opt.refocus(); } catch (e) {}
+    }
     const ch = chars[i];
     const d = Math.max(1, Math.round((delays[i] || 40) / (opt.speed || 1)));
 
