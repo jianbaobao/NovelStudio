@@ -358,6 +358,21 @@ function registerIpc() {
       .catch((e) => ctx.logger.warn('db', '索引重建失败：' + e.message));
   };
   // —— 页面分析：把当前浏览器页面的可交互元素 dump 成 JSON + 截图，便于适配新平台 ——
+  // 清理平台草稿箱里的测试草稿（只删关键词命中的）
+  handle('platform:cleanDrafts', async (payload) => {
+    const tab = browser.active && browser.active();
+    if (!tab) throw new Error('没有打开的浏览器标签');
+    const cfg = ctx.settings.get('sites.' + tab.site, null);
+    if (!cfg) throw new Error('未配置平台：' + tab.site);
+    const Cdp = require('../browser/cdp.js').Cdp;
+    const SiteDriver = require('../sites/driver.js').SiteDriver;
+    const cdp = new Cdp(tab.view.webContents, ctx.logger);
+    const drv = new SiteDriver({ cdp: cdp, site: tab.site, cfg: cfg, settings: ctx.settings, logger: ctx.logger });
+    const words = (payload && payload.keywords) || ['墨引自检', '未命名草稿', '测试'];
+    const res = await drv.cleanDrafts(words);
+    return res;
+  });
+
   handle('browser:analyze', async () => {
     const tab = browser.active && browser.active();
     if (!tab) throw new Error('没有打开的浏览器标签');
@@ -738,6 +753,123 @@ app.whenReady().then(async () => {
         out.shot = await drv.takeScreenshot(dir, 'real-probe');
         out.pageText = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 1200);
 
+        // 清理：列出草稿箱里的章节，便于删除自检产生的草稿
+        if (process.env.NS_PROBE_DRAFTS === '1') {
+          out.drafts = await drv.cdp.eval('(function(){' +
+            'var btn=null,ns=document.querySelectorAll("div,span,a,button");' +
+            'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
+            'if(t==="草稿箱"&&ns[i].children.length<=1){btn=ns[i];break;}}' +
+            'if(btn){btn.click();}' +
+            'return true;})()').catch(function () { return false; });
+          await new Promise(function (r) { setTimeout(r, 2500); });
+          out.draftText = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 1500);
+          out.draftHtml = await drv.cdp.eval('(function(){' +
+            'var KEY="墨引自检"; var all=document.querySelectorAll("*"); var leaf=null;' +
+            'for(var i=0;i<all.length;i++){var e=all[i];' +
+            'if(e.children.length===0 && (e.textContent||"").indexOf(KEY)>=0){ leaf=e; break; }}' +
+            'if(!leaf) return {err:"leaf not found"};' +
+            'var row=leaf; for(var k=0;k<8;k++){ if(!row.parentElement) break;' +
+            'row=row.parentElement; if((row.textContent||"").indexOf("168")>=0) break; }' +
+            'var els=row.querySelectorAll("*"); var btns=[];' +
+            'for(var j=0;j<els.length;j++){var e2=els[j];var r=e2.getBoundingClientRect();' +
+            'var tx=(e2.textContent||"").replace(/\\s+/g," ").trim();' +
+            'if(e2.children.length>0 && tx.length>18) continue;' +
+            'btns.push({tag:e2.tagName,cls:String(e2.className).slice(0,60),txt:tx.slice(0,20),' +
+            'title:e2.getAttribute("title")||"",w:Math.round(r.width),h:Math.round(r.height),x:Math.round(r.x),y:Math.round(r.y)});}' +
+            'return {rowText:(row.textContent||"").replace(/\\s+/g," ").trim().slice(0,120), html:row.innerHTML.slice(0,3000), btns:btns.slice(0,50),' +
+              'row_x: Math.round(row.getBoundingClientRect().x + row.getBoundingClientRect().width/2),' +
+              'row_y: Math.round(row.getBoundingClientRect().y + row.getBoundingClientRect().height/2)};})()').catch(function () { return null; });
+          // 清理自检产生的草稿（只删本程序造的：名字含「墨引自检」或「未命名草稿」）
+          if (process.env.NS_PROBE_CLEAN === '1') {
+            out.cleaned = [];
+            await drv.cdp.eval('(function(){var ns=document.querySelectorAll("div,span,a,button");' +
+              'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return true;}}return false;})()').catch(function () { return false; });
+            await new Promise(function (r) { setTimeout(r, 2500); });
+            for (let round = 0; round < 6; round++) {
+              const rowTxt = await drv.cdp.eval('(function(){' +
+                'var trs=document.querySelectorAll("tr");' +
+                'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
+                'if(t.indexOf("墨引自检")<0 && t.indexOf("未命名草稿")<0) continue;' +
+                'var del=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+                'if(!del) continue; del.click(); return t.slice(0,40);} return "";})()').catch(function () { return ''; });
+              if (!rowTxt) break;
+              await new Promise(function (r) { setTimeout(r, 1200); });
+              const conf = await drv.cdp.eval('(function(){' +
+                'var ns=document.querySelectorAll("button,span,div[role=button],a");' +
+                'for(var i=0;i<ns.length;i++){var e=ns[i];var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+                'if(t!=="确定"&&t!=="删除"&&t!=="确认"&&t!=="确定删除"&&t!=="我知道了") continue;' +
+                'var r=e.getBoundingClientRect(); if(r.width<20) continue;' +
+                'if(e.closest("tr")&&t!=="删除") continue;' +
+                'e.click(); return t;} return "";})()').catch(function () { return ''; });
+              out.cleaned.push({ row: rowTxt, confirm: conf });
+              await new Promise(function (r) { setTimeout(r, 1800); });
+            }
+            out.draftTextAfter = String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 800);
+            out.shotClean = await drv.takeScreenshot(dir, 'real-probe-cleaned');
+          }
+
+          out.trs = await drv.cdp.eval('(function(){var o=[];var trs=document.querySelectorAll("tr");' +
+            'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
+            'if(t.indexOf("墨引自检")>=0||t.indexOf("未命名草稿")>=0){o.push({txt:t.slice(0,60), html:trs[i].innerHTML.slice(0,1200)});}}' +
+            'return o;})()').catch(function () { return null; });
+
+          // 打开草稿箱里的草稿，看看编辑器里有没有「删除」
+          if (process.env.NS_PROBE_DRAFT_OPEN === '1') {
+            await drv.cdp.eval('(function(){var ns=document.querySelectorAll("div,span,a,button");' +
+              'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return true;}}return false;})()').catch(function () { return false; });
+            await new Promise(function (r) { setTimeout(r, 2500); });
+            const clicked = await drv.cdp.eval('(function(){' +
+              'var ns=document.querySelectorAll("a,span,div");' +
+              'for(var i=0;i<ns.length;i++){var el=ns[i];' +
+              'if((el.textContent||"").indexOf("墨引自检")<0) continue;' +
+              'if(el.tagName!=="A") continue; var r=el.getBoundingClientRect(); if(r.width<20) continue;' +
+              'el.click(); return el.getAttribute("href")||"clicked";} return "";})()').catch(function () { return ''; });
+            out.draftOpen = clicked;
+            await new Promise(function (r) { setTimeout(r, 4000); });
+            out.draftUrl = drv.cdp.wc.getURL();
+            out.draftButtons = await drv.cdp.eval('(function(){var o=[];var ns=document.querySelectorAll("button,a,span,div[role=button]");' +
+              'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(!t||t.length>12)continue; if(r.width<20||r.height<12)continue;' +
+              'o.push({t:t,x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});}return o.slice(0,40);})()').catch(function () { return null; });
+            out.shotDraft = await drv.takeScreenshot(dir, 'real-probe-draft-open');
+          }
+
+          // 悬停行，很多「删除」按钮要 hover 才出现
+          if (out.draftHtml && out.draftHtml.row_y > 0) {
+            try {
+              const wc4 = drv.cdp.wc;
+              wc4.sendInputEvent({ type: 'mouseMove', x: out.draftHtml.row_x, y: out.draftHtml.row_y });
+              await new Promise(function (r) { setTimeout(r, 1200); });
+              out.hoverBtns = await drv.cdp.eval('(function(){var out=[];' +
+                'var ns=document.querySelectorAll("button,a,span,i,img,svg");' +
+                'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+                'var tx=(e.textContent||"").replace(/\\s+/g," ").trim();var ti=e.getAttribute("title")||"";' +
+                'var cl=String(e.className||"");' +
+                'if(tx&&tx.length>10)continue;' +
+                'if(!ti&&!tx&&!/delete|trash|del|remove/i.test(cl))continue;' +
+                'if(r.width<8||r.height<8)continue;' +
+                'out.push({tag:e.tagName,txt:tx,title:ti,cls:cl.slice(0,50),x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)});}' +
+                'return out.slice(0,30);})()').catch(function () { return null; });
+              out.shot5 = await drv.takeScreenshot(dir, 'real-probe-drafts-hover');
+            } catch (e) { out.hoverErr = e.message; }
+          }
+          out.shot4 = await drv.takeScreenshot(dir, 'real-probe-drafts');
+        }
+
+        // 诊断：把「新建章节」这一块的真实 DOM 打出来（判断它到底是 a / button / div）
+        out.newChapterCandidates = await drv.cdp.eval('(function(){' +
+          'var out=[]; var ns=document.querySelectorAll("*");' +
+          'for(var i=0;i<ns.length;i++){ var el=ns[i];' +
+          'var t=(el.textContent||"").replace(/\\s+/g," ").trim();' +
+          'if(t!=="新建章节" && t!=="新建分卷" && t!=="写新章节") continue;' +
+          'var r=el.getBoundingClientRect(); if(r.width<8) continue;' +
+          'out.push({tag:el.tagName, cls:String(el.className).slice(0,60), id:el.id, href:el.getAttribute("href")||"",' +
+          ' x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2), w:Math.round(r.width), h:Math.round(r.height),' +
+          ' parentTag:el.parentElement?el.parentElement.tagName:"", parentCls:el.parentElement?String(el.parentElement.className).slice(0,50):""});' +
+          'if(out.length>8) break; } return out; })()').catch(function () { return null; });
+
         // 第二阶段（可选）：点「新建章节」并识别编辑器里的标题/正文（不写任何内容）
         if (process.env.NS_PROBE_EDITOR === '1') {
           const ok = await drv.ensureChapterEditor(1).catch(function (e) { out.editorError = e.message; return false; });
@@ -747,6 +879,27 @@ app.whenReady().then(async () => {
           out.els = await drv.pickChapterEls().catch(function (e) { return { error: e.message }; });
           out.dump2 = await drv.cdp.eval(DUMP_SCRIPT).catch(function () { return null; });
           out.shot2 = await drv.takeScreenshot(dir, 'real-probe-editor');
+          if (process.env.NS_PROBE_FILL === '1') {
+            const t2 = Date.now();
+            out.fillTitle = await drv.fillChapterTitle('墨引自检不要发布').catch(function (e) { return 'ERR:' + e.message; });
+            out.fillMs1 = Date.now() - t2;
+            const demo = '这是一段用于自检的占位正文。'.repeat(12);
+            const t3 = Date.now();
+            out.fillBody = await drv.fillBodyFast(demo).catch(function (e) { return 'ERR:' + e.message; });
+            out.fillMs2 = Date.now() - t3;
+            await new Promise(function (r) { setTimeout(r, 1500); });
+            out.elsAfter = await drv.pickChapterEls().catch(function () { return null; });
+            out.expectBody = demo.replace(/\s/g, '').length;
+            out.shot3 = await drv.takeScreenshot(dir, 'real-probe-filled');
+          }
+          out.afterEditor = {
+            url: drv.cdp.wc.getURL(),
+            text: String(await drv.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 900),
+            editables: await drv.cdp.eval('(function(){var ns=document.querySelectorAll("[contenteditable=true],textarea,input");' +
+              'var o=[];for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+              'o.push({tag:e.tagName,cls:String(e.className).slice(0,50),ph:e.getAttribute("data-placeholder")||e.placeholder||"",' +
+              'w:Math.round(r.width),h:Math.round(r.height),len:(e.innerText||e.value||"").length});}return o.slice(0,12);})()').catch(function () { return null; }),
+          };
         }
       } catch (e) {
         out.error = e.message;

@@ -859,8 +859,29 @@ class SiteDriver {
   }
 
   /** 确保处于章节编辑页；不在作品页时给出可执行的提示，而不是无脑重试 */
+  /** 关掉挡在前面的提示弹层（番茄常在页面中央弹「我知道了」这类公告，会把点击吃掉） */
+  async dismissBlockingModals() {
+    for (let round = 0; round < 3; round++) {
+      const hit = await this.cdp.eval('(function(){' +
+        'var words=["我知道了","知道了","我知道了。","我已知晓","关闭","跳过"];' +
+        'var ns=document.querySelectorAll("button,a,span,div[role=button]");' +
+        'for(var i=0;i<ns.length;i++){var el=ns[i];if(el.children.length>1)continue;' +
+        'var t=(el.textContent||"").replace(/\\s+/g," ").trim();' +
+        'if(words.indexOf(t)<0)continue;var r=el.getBoundingClientRect();' +
+        'if(r.width<20||r.height<12)continue;' +
+        'if(r.top<0||r.left<0)continue;' +
+        'el.scrollIntoView({block:"center",behavior:"instant"});' +
+        'el.click(); return t;}' +
+        'return "";})()').catch(function () { return ''; });
+      if (!hit) break;
+      this.emit({ type: 'meta', text: '已关闭提示弹层「' + hit + '」' });
+      await sleep(700);
+    }
+  }
+
   async ensureChapterEditor(index) {
     if (await this.hasEditor()) return true;
+    await this.dismissBlockingModals();
     // 新建章节也可能触发验证
     await this.waitCaptcha({ captchaTimeoutMs: 60000 }).catch(function () {});
     // 先试纯视觉：OCR 找到「新建章节/写新章节」直接点
@@ -873,6 +894,34 @@ class SiteDriver {
         if (await this.hasEditor()) { this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' }); return true; }
       }
     } catch (e) { /* 视觉失败继续走 DOM */ }
+    // 点之前再清一次弹层（有些公告是延迟 1-2 秒才弹出来的）
+    await this.dismissBlockingModals();
+
+    // 番茄真实结构：「新建章节」是个 <a href="/main/writer/<书号>/publish/?enter_from=newchapter">，
+    // 点按钮不一定触发跳转，直接读 href 跳过去最稳。
+    const anchor = await this.cdp.eval('(function(){' +
+      'var ns=document.querySelectorAll("a[href]");' +
+      'for(var i=0;i<ns.length;i++){var el=ns[i];' +
+      'var t=(el.textContent||"").replace(/\\s+/g," ").trim();' +
+      'if(t!=="新建章节"&&t!=="写新章节"&&t!=="新建分卷") continue;' +
+      'var h=el.getAttribute("href")||""; if(h.length<4) continue;' +
+      'var r=el.getBoundingClientRect(); if(r.width<8) continue;' +
+      'return h;} return "";})()').catch(function () { return ''; });
+    if (anchor) {
+      const origin = String(await this.cdp.eval('location.origin').catch(function () { return ''; }));
+      const url = /^https?:/i.test(anchor) ? anchor : (origin + anchor);
+      this.emit({ type: 'meta', text: '「新建章节」是链接，直接跳到 ' + url });
+      try { await this.go(url); } catch (e) { this.emit({ type: 'warn', text: '跳转失败：' + e.message }); }
+      for (let i = 0; i < 20; i++) {
+        await sleep(1000);
+        if (await this.hasEditor().catch(function () { return false; })) {
+          this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' });
+          return true;
+        }
+      }
+      this.emit({ type: 'warn', text: '跳到新建章节页后仍未见编辑区：' + String(await this.cdp.eval('location.href').catch(function () { return ''; })) });
+    }
+
     const doc = await clickButton(this.cdp, 'newChapterBtn', this.sel('newChapterBtn'), 6000).catch(() => null);
     if (!doc) {
       const href = String(await this.cdp.eval('location.href').catch(() => ''));
@@ -892,6 +941,57 @@ class SiteDriver {
     return false;
   }
 
+  /**
+   * 清理「草稿箱」里的测试草稿（只删关键词命中的，绝不碰用户正式作品）。
+   * 番茄的草稿箱在章节管理页，行尾有 .tomato-delete 图标，点了会弹确认框。
+   */
+  async cleanDrafts(keywords) {
+    const words = (keywords && keywords.length) ? keywords : ['墨引自检', '未命名草稿', '测试'];
+    const wc = this.cdp.wc;
+    const human = require('../browser/human.js');
+
+    // 1) 切到「草稿箱」
+    const opened = await this.cdp.eval('(function(){' +
+      'var ns=document.querySelectorAll("div,span,a,button");' +
+      'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
+      'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return true;}}return false;})()').catch(function () { return false; });
+    if (!opened) return { ok: false, deleted: [], why: '没找到「草稿箱」入口' };
+    await sleep(2200);
+
+    const deleted = [];
+    for (let round = 0; round < 10; round++) {
+      const row = await this.cdp.eval('(function(words){' +
+        'var trs=document.querySelectorAll("tr");' +
+        'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
+        'var hit=false; for(var k=0;k<words.length;k++){ if(t.indexOf(words[k])>=0){hit=true;break;} }' +
+        'if(!hit) continue;' +
+        'var del=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+        'if(!del){ var cands=trs[i].querySelectorAll("span,i,a"); ' +
+        '  for(var j=0;j<cands.length;j++){ var c=String(cands[j].className||""); if(/delete|trash/i.test(c)){del=cands[j];break;} } }' +
+        'if(!del) continue;' +
+        'var r=del.getBoundingClientRect(); if(r.width<6) continue;' +
+        'return {name:t.slice(0,40), x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};}' +
+        'return null;})(' + JSON.stringify(words) + ')').catch(function () { return null; });
+      if (!row) break;
+
+      await human.humanClick(wc, row.x, row.y);
+      await sleep(900);
+
+      // 2) 确认弹窗
+      const conf = await this.cdp.eval('(function(){' +
+        'var ns=document.querySelectorAll("button,span,div[role=button],a");' +
+        'for(var i=0;i<ns.length;i++){var e=ns[i];var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+        'if(t!=="确定"&&t!=="删除"&&t!=="确认"&&t!=="确定删除") continue;' +
+        'var r=e.getBoundingClientRect(); if(r.width<20) continue;' +
+        'if(e.closest("tr")) continue;  // 表格行里的「删除」图标不是确认按钮' +
+        'e.click(); return t;} return "";})()').catch(function () { return ''; });
+      deleted.push({ name: row.name, confirm: conf });
+      this.emit({ type: 'meta', text: '已删除测试草稿：' + row.name + (conf ? '（' + conf + '）' : '') });
+      await sleep(1600);
+    }
+    return { ok: deleted.length > 0, deleted: deleted, why: deleted.length ? '' : '没有匹配的测试草稿' };
+  }
+
   /** 等编辑器把内容存下来（番茄会显示「保存中 / 已保存」），避免没存完就点下一步 */
   async waitSaved(timeoutMs) {
     const limit = timeoutMs || 15000;
@@ -907,58 +1007,159 @@ class SiteDriver {
     return false;
   }
 
-  /** 番茄的章节页：标题是 contenteditable（占位「第 __ 章 请输入标题」），正文是最大的 contenteditable */
+  /**
+   * 识别章节编辑区的标题与正文。
+   * 真实番茄（新版）：标题是 <input placeholder="请输入标题">，正文是 .ProseMirror；
+   * 旧版/别的站点：标题是 contenteditable（占位「第 __ 章 请输入标题」），正文是最大的 contenteditable。
+   */
   async pickChapterEls() {
-    const PICK = "(function () {\n  function vis(el) { var r = el.getBoundingClientRect(); if (r.width \u003c 20 || r.height \u003c 8) return false; var s = getComputedStyle(el); return s.visibility !== \u0027hidden\u0027 \u0026\u0026 s.display !== \u0027none\u0027 \u0026\u0026 Number(s.opacity) !== 0; }\n  function norm(s) { return String(s || \u0027\u0027).replace(/[\\s_\\u00a0\\u3000]/g, \u0027\u0027); }\n  function rect(el) { var r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.y) }; }\n  var eds = [].slice.call(document.querySelectorAll(\u0027textarea, [contenteditable=\"\"], [contenteditable=\"true\"], .ProseMirror, .ql-editor\u0027)).filter(vis);\n  eds.sort(function (a, b) { return a.getBoundingClientRect().top - b.getBoundingClientRect().top; });\n  var title = null, body = null;\n  for (var i = 0; i \u003c eds.length; i++) {\n    var el = eds[i];\n    var t = norm(el.textContent) + norm(el.getAttribute(\u0027data-placeholder\u0027)) + norm(el.getAttribute(\u0027placeholder\u0027));\n    var r = el.getBoundingClientRect();\n    if (!title \u0026\u0026 /请输入标题|章节标题|章节名/.test(t) \u0026\u0026 r.height \u003c 200) { title = el; break; }\n  }\n  if (!title) {\n    for (var j = 0; j \u003c eds.length; j++) {\n      var e2 = eds[j]; var r2 = e2.getBoundingClientRect();\n      if (r2.height \u003c 120 \u0026\u0026 r2.width \u003c 900) { title = e2; break; }\n    }\n  }\n  var bestArea = 0;\n  eds.forEach(function (el) {\n    if (el === title) return;\n    var r = el.getBoundingClientRect(); var a = r.width * r.height;\n    if (a \u003e bestArea) { bestArea = a; body = el; }\n  });\n  if (title) title.setAttribute(\u0027data-ns-chap\u0027, \u0027title\u0027);\n  if (body) body.setAttribute(\u0027data-ns-chap\u0027, \u0027body\u0027);\n  return {\n    title: title ? rect(title) : null,\n    body: body ? rect(body) : null,\n    titleText: title ? norm(title.textContent).slice(0, 20) : \u0027\u0027,\n    bodyLen: body ? (body.innerText || body.value || \u0027\u0027).length : 0,\n    count: eds.length\n  };\n})()";
-    return this.cdp.eval('(' + PICK + ')').catch(function () { return null; });
+    const pick = function () {
+      function vis(el) {
+        var r = el.getBoundingClientRect();
+        if (r.width < 20 || r.height < 8) return false;
+        var s = getComputedStyle(el);
+        return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0;
+      }
+      function norm(s) { return String(s || '').replace(/[\s_\u00a0\u3000]/g, ''); }
+      function rect(el) {
+        var r = el.getBoundingClientRect();
+        return {
+          x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2),
+          w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.y),
+          isInput: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
+        };
+      }
+      var SEL = 'input[type="text"], input[type="search"], input:not([type]), textarea, [contenteditable=""], [contenteditable="true"], .ProseMirror, .ql-editor';
+      var eds = [].slice.call(document.querySelectorAll(SEL)).filter(vis);
+      eds.sort(function (a, b) { return a.getBoundingClientRect().top - b.getBoundingClientRect().top; });
+
+      var title = null, body = null;
+      // 1) 用占位文案认标题（「请输入标题」「章节标题」「第 N 章」）
+      for (var i = 0; i < eds.length; i++) {
+        var el = eds[i];
+        var t = norm(el.textContent) + norm(el.getAttribute('data-placeholder')) + norm(el.getAttribute('placeholder'));
+        var r = el.getBoundingClientRect();
+        if (/请输入标题|章节标题|章节名|第.*章.*请输入/.test(t) && r.height < 220) { title = el; break; }
+      }
+      // 2) 再退一步：靠上的、单行的输入框当标题（避开 72px 的「序号」小输入框）
+      if (!title) {
+        for (var j = 0; j < eds.length; j++) {
+          var e2 = eds[j], r2 = e2.getBoundingClientRect();
+          var isInput = e2.tagName === 'INPUT' || e2.tagName === 'TEXTAREA';
+          if (isInput && r2.width >= 200 && r2.height <= 90) { title = e2; break; }
+        }
+      }
+      // 3) 正文：优先 ProseMirror/富文本，取最大面积
+      var bestArea = 0;
+      eds.forEach(function (el) {
+        if (el === title) return;
+        var r = el.getBoundingClientRect();
+        var rich = /ProseMirror|ql-editor/.test(String(el.className) || '') || el.isContentEditable;
+        var area = r.width * r.height;
+        if (rich && area > bestArea) { bestArea = area; body = el; }
+      });
+      if (!body) {
+        eds.forEach(function (el) {
+          if (el === title) return;
+          var r = el.getBoundingClientRect();
+          if (r.height < 100) return;
+          var area = r.width * r.height;
+          if (area > bestArea) { bestArea = area; body = el; }
+        });
+      }
+      var old = document.querySelectorAll('[data-ns-chap]');
+      for (var k = 0; k < old.length; k++) old[k].removeAttribute('data-ns-chap');
+      if (title) title.setAttribute('data-ns-chap', 'title');
+      if (body) body.setAttribute('data-ns-chap', 'body');
+      return {
+        title: title ? rect(title) : null,
+        body: body ? rect(body) : null,
+        titleText: title ? String(title.value !== undefined ? title.value : title.textContent || '').slice(0, 60) : '',
+        bodyLen: body ? String(body.value !== undefined ? body.value : body.innerText || '').length : 0,
+        count: eds.length
+      };
+    };
+    return this.cdp.eval('(' + pick.toString() + ')()').catch(function () { return null; });
   }
 
   async fillChapterTitle(rawTitle) {
     // 番茄/七猫的章节名有长度限制且不接受 \ / : * ? " < > | 这些字符
     const title = sanitizeChapterTitle(rawTitle, 30);
     if (!title) return false;
-    const els = await this.pickChapterEls();
-    if (els && els.title) {
+
+    const readTitle = function () {
+      return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=title]\');if(!el)return "";' +
+        'var v=(el.value!==undefined?el.value:(el.textContent||""));' +
+        'return String(v).replace(/\\s/g,"")})()').catch(function () { return ''; });
+    }.bind(this);
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      // 先把页面滚到顶部，标题通常在编辑器第一行，滚下去以后坐标会是负数点不中
+      await this.cdp.eval('(function(){try{window.scrollTo(0,0);}catch(e){} return true;})()').catch(function () { return false; });
+      await sleep(200);
+      const els = await this.pickChapterEls();
+      if (!els || !els.title) { await sleep(500); continue; }
+
       try {
-        await this.cdp.click(els.title.x, els.title.y);
-        await sleep(220);
+        // 用 DOM 聚焦 + 全选，比坐标点击可靠（元素可能被顶栏盖住）
+        const focused = await this.cdp.eval('(function(){' +
+          'var el=document.querySelector(\'[data-ns-chap=title]\');if(!el)return false;' +
+          'try{el.scrollIntoView({block:"center",behavior:"instant"});}catch(e){}' +
+          'el.focus();' +
+          'if(el.tagName==="INPUT"||el.tagName==="TEXTAREA"){ try{el.select();}catch(e){} }' +
+          'else { try{var r=document.createRange();r.selectNodeContents(el);var s=window.getSelection();s.removeAllRanges();s.addRange(r);}catch(e){} }' +
+          'return true;})()').catch(function () { return false; });
+        if (!focused) { await sleep(400); continue; }
+        await sleep(160);
+
+        // 清空
         await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
         await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
         await sleep(80);
         await this.cdp.key('Backspace', 'Backspace', 8);
         await sleep(120);
+
+        // 写入：先 insertText（对 contenteditable 有效），失败再逐字
         await this.cdp.wc.insertText(title);
-        await sleep(260);
-        const read = function () {
-          return this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=title]\');return el?(el.textContent||"").replace(/\\s/g,""):""})()').catch(function () { return ''; });
-        }.bind(this);
-        let now = await read();
-        this.emit({ type: 'meta', text: '章节名：' + (String(now).slice(0, 18) || '（空）') });
-        if (String(now).indexOf(String(title).replace(/\s/g, '').slice(0, 4)) >= 0) return true;
-        // contenteditable 有时不认 insertText，改用逐键输入
-        const els2 = await this.pickChapterEls();
-        if (els2 && els2.title) {
-          await this.cdp.click(els2.title.x, els2.title.y);
-          await sleep(200);
-          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-          await sleep(80);
-          await this.cdp.key('Backspace', 'Backspace', 8);
-          await sleep(120);
-          for (let ci = 0; ci < title.length; ci++) {
-            await this.cdp.wc.insertText(title[ci]);
-            await sleep(20);
-          }
-          await sleep(300);
-          now = await read();
-          this.emit({ type: 'meta', text: '章节名（逐键）：' + (String(now).slice(0, 18) || '（空）') });
-          if (String(now).indexOf(String(title).slice(0, 4)) >= 0) return true;
+        await sleep(300);
+        let now = await readTitle();
+        if (String(now).indexOf(String(title).replace(/\s/g, '').slice(0, 3)) >= 0) {
+          this.emit({ type: 'meta', text: '章节名：' + String(now).slice(0, 18) });
+          return true;
         }
+        // input 元素直接设值（Arco/React 受控组件走原生 setter + input 事件）
+        const okDirect = await this.cdp.eval('(function(t){' +
+          'var el=document.querySelector(\'[data-ns-chap=title]\');if(!el)return false;' +
+          'if(el.tagName!=="INPUT"&&el.tagName!=="TEXTAREA")return false;' +
+          'var d=Object.getOwnPropertyDescriptor(el.tagName==="INPUT"?window.HTMLInputElement.prototype:window.HTMLTextAreaElement.prototype,"value");' +
+          'if(d&&d.set){d.set.call(el,t);}else{el.value=t;}' +
+          'el.dispatchEvent(new Event("input",{bubbles:true}));' +
+          'el.dispatchEvent(new Event("change",{bubbles:true}));' +
+          'return true;})(' + JSON.stringify(title) + ')').catch(function () { return false; });
+        if (okDirect) {
+          await sleep(350);
+          now = await readTitle();
+          if (String(now).indexOf(String(title).slice(0, 3)) >= 0) {
+            this.emit({ type: 'meta', text: '章节名：' + String(now).slice(0, 18) });
+            return true;
+          }
+        }
+        // 最后逐字输入
+        for (let ci = 0; ci < title.length; ci++) {
+          await this.cdp.wc.insertText(title[ci]);
+          await sleep(25);
+        }
+        await sleep(350);
+        now = await readTitle();
+        this.emit({ type: 'meta', text: '章节名（逐键）：' + (String(now).slice(0, 18) || '（空）') });
+        if (String(now).indexOf(String(title).slice(0, 3)) >= 0) return true;
       } catch (e) {
-        this.emit({ type: 'warn', text: '章节名（视觉）填写失败：' + e.message });
+        this.emit({ type: 'warn', text: '章节名填写失败（第' + (attempt + 1) + '次）：' + e.message });
       }
+      await sleep(600);
     }
     // 兜底：原选择器方案
+// 兜底：原选择器方案
     try {
       await typeInto(this.cdp, 'chapterTitle', this.sel('chapterTitle'), title, { fast: true, clear: true, focusDelayMs: 160 });
       return true;
