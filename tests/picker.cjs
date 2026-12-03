@@ -219,6 +219,16 @@ async function runPicker(opts) {
     await sleep(300);
   } catch (e) { check('update:modal', false, e.message); }
 
+  // 4.4b00) 环境自检卡片：点一下必须渲染出结果
+  try {
+    await js("(function(){ var b=document.querySelector('[data-view=settings]'); if(b) b.click(); return true; })()");
+    await sleep(400);
+    await js("(function(){ var b=document.getElementById('btnDiag'); if(b){ b.click(); return true; } return false; })()");
+    await sleep(2500);
+    const html = await js("(function(){ var o=document.getElementById('diagOut'); return o? o.innerText : ''; })()");
+    check('settings:diag-ui', typeof html === 'string' && html.indexOf('通过') >= 0, { text: String(html).slice(0, 60) });
+  } catch (e) { check('settings:diag-ui', false, e.message); }
+
   // 4.4b0) 环境自检
   try {
     const d = await js("window.api.invoke('diag:run')");
