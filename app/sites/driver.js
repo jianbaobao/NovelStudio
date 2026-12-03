@@ -813,9 +813,31 @@ class SiteDriver {
       if (onList) throw new Error('当前在作品列表页，还没进入具体作品（请在「作品管理」里点进这本书，或让程序自动进入）');
       throw new Error('未找到「新建章节」入口（不在章节编辑页）');
     }
-    this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' });
-    await sleep(800);
-    return this.hasEditor();
+    // 番茄编辑器是异步渲染的，点完按钮不会立刻出现输入区，这里等一会儿再判
+    for (let i = 0; i < 15; i++) {
+      await sleep(1000);
+      if (await this.hasEditor().catch(() => false)) {
+        this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' });
+        return true;
+      }
+    }
+    this.emit({ type: 'warn', text: '点了「新建章节」但 15 秒内没出现编辑区' });
+    return false;
+  }
+
+  /** 等编辑器把内容存下来（番茄会显示「保存中 / 已保存」），避免没存完就点下一步 */
+  async waitSaved(timeoutMs) {
+    const limit = timeoutMs || 15000;
+    const start = Date.now();
+    while (Date.now() - start < limit) {
+      const txt = String(await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; }));
+      if (/已保存|已自动保存|保存成功/.test(txt)) return true;
+      if (/保存中|正在保存/.test(txt)) { await sleep(600); continue; }
+      // 没有保存提示的站点：短暂等待即可
+      if (Date.now() - start > 2500) return true;
+      await sleep(600);
+    }
+    return false;
   }
 
   /** 番茄的章节页：标题是 contenteditable（占位「第 __ 章 请输入标题」），正文是最大的 contenteditable */
@@ -1032,6 +1054,11 @@ class SiteDriver {
   /** 点击发布并等待成功信号 */
   async publish(opts) {
     opts = opts || {};
+    // 点「下一步」之前先等编辑器保存完，否则可能带着未落盘的内容跳走
+    if (opts.waitSave !== false) {
+      const saved = await this.waitSaved(opts.saveTimeoutMs || 15000).catch(function () { return false; });
+      if (!saved) this.emit({ type: 'warn', text: '没看到「已保存」提示，仍然继续尝试发布' });
+    }
     // 发布是风控最敏感的环节：先确认没有滑块/验证弹层
     await this.waitCaptcha({ isAborted: opts.isAborted, captchaTimeoutMs: 120000 }).catch(function (e) {
       throw new Error('发布前验证未通过：' + e.message);

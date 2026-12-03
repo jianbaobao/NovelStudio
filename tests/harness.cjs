@@ -420,7 +420,14 @@ async function runE2E(opts) {
 
     const docs = await api('db:list');
     check('db:list', docs.length === 1 && !!String(docs[0].category || '').trim(), docs.map((d) => ({ name: d.name, category: d.category, chars: d.chars })));
-    const hits = await api('db:search', { query: '灯塔', k: 10 });
+    // 索引是导入后异步建的，这里最多等 12 秒（以前偶发拿到空结果导致误报失败）
+    let hits = [];
+    try {
+      await waitUntil(async () => {
+        hits = await api('db:search', { query: '灯塔', k: 10 });
+        return Array.isArray(hits) && hits.length > 0;
+      }, 12000, 'BM25 索引就绪');
+    } catch (e) { hits = await api('db:search', { query: '灯塔', k: 10 }); }
     check('db:search', hits.length > 0 && hits[0].docId === (docs[0] && docs[0].id), hits.slice(0, 3).map((h) => ({ name: h.name, score: h.score, snippet: String(h.text || '').slice(0, 30) })));
 
     // 训练库窗口 UI 是否跟着刷新（db:changed → reload）
