@@ -445,7 +445,7 @@ function onJobEvent(evt) {
     toast(e.text, 'err');
     setBrowserOpen(true);
   } else if (e.type === 'error') {
-    appendJobLog(e.text + (e.screenshot ? '（截图：' + e.screenshot + '）' : ''), 'error');
+    appendJobLog(e.text + (e.screenshot ? '（截图：' + e.screenshot + '）' : '') + (e.dump ? '（页面快照：' + e.dump + '）' : ''), 'error');
     toast('失败：' + e.text + (e.screenshot ? '（已留存截图）' : ''), 'err');
     if (e.screenshot) appendShotChip(e.screenshot, e.index);
   } else if (e.type === 'chapter:begin') {

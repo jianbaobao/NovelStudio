@@ -166,6 +166,14 @@ class JobRunner extends EventEmitter {
         protagonist: p0.meta.protagonist,
         tags: p0.meta.tags || [],
       };
+      // 平台上已经有同名作品就不再重复建书（重复跑自动化时最常见的事故）
+      const already = await drv.findExistingBook(meta.title).catch(function () { return false; });
+      if (already) {
+        onEvent({ type: 'meta', text: '平台已存在《' + meta.title + '》，跳过新建，直接复用' });
+        projects.update(spec.projectId, { meta: Object.assign({}, p0.meta, { platformCreatedAt: p0.meta.platformCreatedAt || Date.now(), platformLanded: true }) });
+        this.update(job, { stage: '沿用已有作品', percent: 100 });
+        return { created: false, reused: true, title: meta.title };
+      }
       onEvent({ type: 'phase', phase: 'book', text: '开始新建《' + meta.title + '》并填写基本信息…' });
       let landed = false;
       const cover = spec.cover || (this.deps.settings && this.deps.settings.get('publish.cover', '')) || '';
@@ -208,8 +216,10 @@ class JobRunner extends EventEmitter {
           protagonist: fresh.meta.protagonist,
           tags: fresh.meta.tags || [],
         };
-        onEvent({ type: 'phase', phase: 'book', text: '首次发布前先新建《' + meta1.title + '》' });
-        const landed1 = await drv.createBook(meta1, { isAborted: () => job.cancelRequested || signal.aborted });
+        const exist1 = await drv.findExistingBook(meta1.title).catch(function () { return false; });
+        if (exist1) onEvent({ type: 'meta', text: '平台已存在《' + meta1.title + '》，沿用，不重复建书' });
+        else onEvent({ type: 'phase', phase: 'book', text: '首次发布前先新建《' + meta1.title + '》' });
+        const landed1 = exist1 ? true : await drv.createBook(meta1, { isAborted: () => job.cancelRequested || signal.aborted });
         projects.update(spec.projectId, { meta: Object.assign({}, fresh.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed1 }) });
       }
       let pending = fresh.chapters.filter(c => c.content && c.status !== 'published');

@@ -72,6 +72,18 @@ class Publisher {
       const base = (doneChars / Math.max(1, totalChars)) * 100;
       emit({ type: 'chapter:begin', index: ch.index, title: ch.title, order: i + 1, total: chapters.length, percent: base });
 
+      // 平台已有同名章节就不再重复发（本地区状态可能落后于真实平台）
+      if (pub.skipExisting !== false && typeof driver.chapterExists === 'function') {
+        const dup = await driver.chapterExists(ch.title || ('第' + ch.index + '章')).catch(function () { return false; });
+        if (dup) {
+          emit({ type: 'meta', text: '平台已有「' + (ch.title || ('第' + ch.index + '章')) + '」，跳过这一章' });
+          this.projects.upsertChapter(project.id, { index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: 'skip-existing' });
+          results.push({ index: ch.index, ok: true, mode: 'skip-existing' });
+          doneChars += countWords(ch.content);
+          continue;
+        }
+      }
+
       let attempt = 0;
       let ok = false;
       while (attempt <= (pub.retry || 0) && !ok) {
@@ -117,7 +129,8 @@ class Publisher {
         } catch (e) {
           if (this.logger) this.logger.error('publish', '第' + ch.index + '章失败：' + e.message);
           const shot = await driver.takeScreenshot(this.shotDir, 'fail-ch' + ch.index + '-a' + attempt);
-          emit({ type: 'error', index: ch.index, text: e.message, screenshot: shot, attempt: attempt });
+          const snap = await (driver.dumpPage ? driver.dumpPage(this.shotDir, 'fail-ch' + ch.index + '-a' + attempt) : Promise.resolve(null));
+          emit({ type: 'error', index: ch.index, text: e.message, screenshot: shot, dump: snap, attempt: attempt });
           this.projects.upsertChapter(project.id, { index: ch.index, status: 'failed', error: e.message });
           if (attempt > (pub.retry || 0)) {
             results.push({ index: ch.index, ok: false, error: e.message });

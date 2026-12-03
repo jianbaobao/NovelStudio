@@ -710,6 +710,48 @@ class SiteDriver {
     return { ok: true, why: '已上传' };
   }
 
+  /**
+   * 当前章节页面上是否已经存在同名章节（避免重复发布同一章）。
+   * 只在本地区判断为"未发布"、但平台其实已有时才有意义。
+   */
+  async chapterExists(title) {
+    const t = String(title || '').replace(/\s/g, '');
+    if (t.length < 2) return false;
+    const key = t.slice(0, Math.min(10, t.length));
+    const hit = await this.cdp.eval('(function(k){' +
+      'var txt=(document.body?document.body.innerText:"").replace(/\s/g,"");' +
+      'var ins=document.querySelectorAll("input,textarea,[contenteditable=true]");' +
+      'for(var i=0;i<ins.length;i++){ var v=String(ins[i].value||ins[i].innerText||"").replace(/\s/g,""); if(v.indexOf(k)>=0) return false; }' +
+      'return txt.indexOf(k)>=0; })(' + JSON.stringify(key) + ')').catch(function () { return false; });
+    return !!hit;
+  }
+
+  /**
+   * 平台作品列表里是否已经有这本（同名）书。
+   * 用途：重复跑自动创作时不要重复建书，直接复用已有作品。
+   */
+  async findExistingBook(title) {
+    const t = String(title || '').replace(/\s/g, '');
+    if (!t) return false;
+    const base = this.base();
+    const listUrl = base + (this.cfg.managePath || this.cfg.workbenchPath || '/');
+    try {
+      await this.go(listUrl);
+      await sleep(1200);
+      const key = t.slice(0, Math.min(8, t.length));
+      const hit = await this.cdp.eval('(function(k){' +
+        'var txt=(document.body?document.body.innerText:"").replace(/\s/g,"");' +
+        'if(txt.indexOf(k)<0) return false;' +
+        // 排除"新建/输入书名"这类输入框里的残留
+        'var ins=document.querySelectorAll("input,textarea");' +
+        'for(var i=0;i<ins.length;i++){ if(String(ins[i].value||"").replace(/\s/g,"").indexOf(k)>=0) return false; }' +
+        'return true; })(' + JSON.stringify(key) + ')').catch(function () { return false; });
+      return !!hit;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /** 推断目标读者：题材/标签里出现女频词就是女频，其余按男频 */
   guessGender(meta) {
     if (!meta) return '';
@@ -1002,6 +1044,31 @@ class SiteDriver {
       if (before > 50 && after < Math.max(5, before * 0.2)) return { ok: true, mode: 'cleared' };
     }
     return { ok: false, clicked: clicked, reason: '未检测到发布成功的页面反馈' };
+  }
+
+  /**
+   * 失败留证：把当前页面结构（字段/按钮/可见文本）导出成 JSON，
+   * 与失败截图放在一起，方便事后定位是哪一步、哪个控件出了问题。
+   */
+  async dumpPage(dir, name) {
+    try {
+      const fs = require('fs');
+      const path = require('path');
+      const { DUMP_SCRIPT } = require('../debug/dump.js');
+      const data = await this.cdp.eval(DUMP_SCRIPT).catch(function () { return null; });
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, name + '.json');
+      const payload = {
+        at: new Date().toISOString(),
+        url: this.cdp.wc.getURL(),
+        title: this.cdp.wc.getTitle(),
+        dump: data,
+      };
+      fs.writeFileSync(file, JSON.stringify(payload, null, 2));
+      return file;
+    } catch (e) {
+      return null;
+    }
   }
 
   async takeScreenshot(dir, name) {

@@ -707,10 +707,23 @@ app.whenReady().then(async () => {
         app.exit(4);
       }, budgetMs);
       if (watchdog.unref) watchdog.unref();
+      // 收集渲染进程的 JS 报错：界面里出现未捕获异常也算失败
+      const consoleErrors = [];
+      mainWindow.webContents.on('console-message', function (e, level, message) {
+        if (level >= 3 && message) consoleErrors.push(String(message).slice(0, 200));
+      });
       mainWindow.webContents.once('did-finish-load', () => {
         runE2E({ app: app, mainWindow: mainWindow, ctx: ctx, getMock: () => mockHost, browser: browser, ensureMock: ensureMock })
           .then((r) => {
             clearTimeout(watchdog);
+            // 渲染进程报错 → 判定不通过（便于尽早发现界面回归）
+            r = r || {};
+            const real = consoleErrors.filter(function (m) { return !/net::ERR|Failed to load resource|favicon|Autofill|DevTools/i.test(m); });
+            if (real.length) {
+              r.ok = false;
+              r.consoleErrors = real.slice(0, 5);
+              r.failures = (r.failures || []).concat([{ name: 'renderer:console', detail: real.slice(0, 3) }]);
+            }
             dump(r);
             console.log('E2E_RESULT ' + JSON.stringify(r));
             setTimeout(() => app.exit(r.ok ? 0 : 1), 400);

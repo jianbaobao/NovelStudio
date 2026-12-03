@@ -10,8 +10,8 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v1.7.4（最新）** | [Moyin-NovelStudio-Setup-1.7.4-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.7.4/Moyin-NovelStudio-Setup-1.7.4-x64.exe) | 安装版（78 MB）：选目录、建快捷方式、可卸载 |
-|  | [Moyin-NovelStudio-Portable-1.7.4.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.7.4/Moyin-NovelStudio-Portable-1.7.4.exe) | 便携版（78 MB）：单文件免安装，首次启动自解压约 30 秒 |
+| **v1.7.5（最新）** | [Moyin-NovelStudio-Setup-1.7.5-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.7.5/Moyin-NovelStudio-Setup-1.7.5-x64.exe) | 安装版（78 MB）：选目录、建快捷方式、可卸载 |
+|  | [Moyin-NovelStudio-Portable-1.7.5.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v1.7.5/Moyin-NovelStudio-Portable-1.7.5.exe) | 便携版（78 MB）：单文件免安装，首次启动自解压约 30 秒 |
 
 装过一次之后就不必再手动下载了：**应用内置 OTA 升级** —— 点右下角版本号即可检查更新、看更新说明、下载并静默安装。
 
