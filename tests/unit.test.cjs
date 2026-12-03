@@ -2345,6 +2345,74 @@ it('注入到页面的脚本里，正则必须写 \\\\s 而不是 \\s', function
   assert.deepEqual(bad, [], '页面脚本里的 \\s 必须转义，否则正则会变成 /s/ 只删字母 s');
 });
 
+suite('tools/scan-escapes · 全仓库字符串转义体检');
+
+it('所有单引号字符串里的正则转义都已双写（否则页面脚本拿到的正则是错的）', function () {
+  const fs2 = require('fs');
+  const path2 = require('path');
+  const ROOT = path2.join(__dirname, '..', 'app');
+  const LETTERS = ['s', 'd', 'w', 'S', 'D', 'W', 'p', 'P'];
+  const bad = [];
+  const walk = function (d) {
+    for (const f of fs2.readdirSync(d, { withFileTypes: true })) {
+      const p = path2.join(d, f.name);
+      if (f.isDirectory()) { walk(p); continue; }
+      if (!/\.js$/.test(f.name)) continue;
+      const lines = fs2.readFileSync(p, 'utf8').split(String.fromCharCode(10));
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        let inStr = false; const lit = []; let cur = '';
+        for (let k = 0; k < line.length; k++) {
+          const c = line[k];
+          if (c === String.fromCharCode(92) && inStr) { cur += c + (line[k + 1] || ''); k++; continue; }
+          if (c === String.fromCharCode(39)) { if (inStr) { lit.push(cur); cur = ''; } inStr = !inStr; continue; }
+          if (inStr) cur += c;
+        }
+        for (const s of lit) {
+          let hit = '';
+          for (const ch of LETTERS) {
+            let idx = -1;
+            while ((idx = s.indexOf(ch, idx + 1)) >= 0) {
+              let n = 0; let q = idx - 1;
+              while (q >= 0 && s[q] === String.fromCharCode(92)) { n++; q--; }
+              if (n > 0 && n % 2 === 1) { hit = '\\' + ch; break; }
+            }
+            if (hit) break;
+          }
+          if (hit) bad.push(path2.basename(p) + ':' + (i + 1) + ' ' + hit + ' ' + s.trim().slice(0, 40));
+        }
+      }
+    }
+  };
+  walk(ROOT);
+  assert.deepEqual(bad, [], '发现未双写的正则转义（会把 /\\s/ 变成 /s/）');
+});
+
+suite('util/core.js · 章节标题清洗');
+
+it('sanitizeChapterTitle()：去掉「第N章」前缀与首尾空白', function () {
+  assert.equal(CORE.sanitizeChapterTitle('第12章  雨夜清理'), '雨夜清理');
+  assert.equal(CORE.sanitizeChapterTitle('第三章：有人来过'), '有人来过');
+  assert.equal(CORE.sanitizeChapterTitle('  没有前缀  '), '没有前缀');
+});
+
+it('sanitizeChapterTitle()：去掉文件名非法字符', function () {
+  assert.equal(CORE.sanitizeChapterTitle('雨/夜:清理*档案?'), '雨夜清理档案');
+  assert.equal(CORE.sanitizeChapterTitle('a<b>c|d'), 'abcd');
+});
+
+it('sanitizeChapterTitle()：超长截断到 30 字', function () {
+  const long = '一'.repeat(50);
+  assert.equal(CORE.sanitizeChapterTitle(long).length, 30);
+  assert.equal(CORE.sanitizeChapterTitle(long, 10).length, 10);
+});
+
+it('sanitizeChapterTitle()：空值安全', function () {
+  assert.equal(CORE.sanitizeChapterTitle(''), '');
+  assert.equal(CORE.sanitizeChapterTitle(null), '');
+  assert.equal(CORE.sanitizeChapterTitle(undefined), '');
+});
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

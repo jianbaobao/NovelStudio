@@ -1,5 +1,5 @@
 'use strict';
-const { sleep, truncate } = require('../util/core.js');
+const { sleep, truncate, sanitizeChapterTitle } = require('../util/core.js');
 const { locate, waitLocate, clickLocated, typeInto, clickButton, waitText, clickByText } = require('../browser/pagectl.js');
 const vision = require('../browser/vision.js');
 const human = require('../browser/human.js');
@@ -824,7 +824,9 @@ class SiteDriver {
     return this.cdp.eval('(' + PICK + ')').catch(function () { return null; });
   }
 
-  async fillChapterTitle(title) {
+  async fillChapterTitle(rawTitle) {
+    // 番茄/七猫的章节名有长度限制且不接受 \ / : * ? " < > | 这些字符
+    const title = sanitizeChapterTitle(rawTitle, 30);
     if (!title) return false;
     const els = await this.pickChapterEls();
     if (els && els.title) {

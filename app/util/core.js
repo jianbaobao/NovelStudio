@@ -93,6 +93,20 @@ function sanitizeContent(text) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/**
+ * 章节标题清洗：去掉「第N章」前缀与非法字符，控制在 30 字以内。
+ * 番茄/七猫的章节名都有长度限制，超长会被拒绝。
+ */
+function sanitizeChapterTitle(title, maxLen) {
+  let t = String(title == null ? '' : title).trim();
+  t = t.replace(/^\s*第[0-9一二三四五六七八九十百千零两]+章[\s　:：、.·-]*/, '');
+  t = t.replace(/[\\/:*?"<>|]/g, '');
+  t = t.replace(/\s+/g, ' ').trim();
+  const max = maxLen || 30;
+  if (t.length > max) t = t.slice(0, max);
+  return t;
+}
+
 function countWords(text) {
   if (!text) return 0;
   const cjk = (String(text).match(/[\u4e00-\u9fa5]/g) || []).length;
@@ -129,6 +143,7 @@ function formatBytes(n) {
 
 module.exports = {
   sanitizeContent: sanitizeContent,
+  sanitizeChapterTitle: sanitizeChapterTitle,
   newId, clamp, sleep, deepMerge, ensureDir, readJsonSafe, atomicWriteJson, atomicWriteFile,
   tokenize, countWords, hashString, mulberry32, pick, truncate, formatBytes, CJK_RE,
 };
