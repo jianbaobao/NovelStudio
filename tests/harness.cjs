@@ -355,6 +355,57 @@ async function runE2E(opts) {
     return params;
   });
 
+  /* ---------------- 6c. 番茄仿真站点：真实结构走一遍发布 ---------------- */
+  await phase('fq:publish', async () => {
+    // 1) 注册一个指向 /fq 的站点配置（结构与番茄作者后台一致）
+    const sites = await api('site:state');
+    const fq = Object.assign({}, (sites && sites.mock) || {}, {
+      name: '番茄仿真',
+      baseUrl: mockUrl + '/fq',
+      loginPath: '/login',
+      workbenchPath: '/author',
+      selectors: {},
+    });
+    await api('site:save', { site: 'fqtest', cfg: fq });
+
+    // 2) 新建一个作品并写一章（不经过 UI，直接落库）
+    const pj = await api('project:create', { name: '番茄仿真作品' });
+    await api('project:update', {
+      id: pj.id,
+      patch: {
+        meta: { title: '仿真书', synopsis: '用于验证番茄结构', protagonist: { name: '沈砚' }, tags: ['都市'], platformCreatedAt: Date.now() },
+        chapters: [{ index: 1, title: '雨夜', content: '雨点砸在铁皮上。'.repeat(120), status: 'written' }],
+      },
+    });
+
+    // 3) 先把书建到仿真站点里（模拟平台上已有这本书）
+    await fetch(mockUrl + '/api/book', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'ns_session=mock' },
+      body: JSON.stringify({ title: '仿真书', synopsis: '用于验证番茄结构', protagonist: '沈砚' }),
+    });
+
+    // 4) 跑发布任务
+    await api('job:create', { type: 'publish', projectId: pj.id, platform: 'fqtest', chaptersPerRun: 1, createBook: false, fillMeta: false, typingSpeed: 30 });
+    const start = Date.now();
+    let last = null;
+    while (Date.now() - start < 180000) {
+      const list = await api('job:list');
+      if (list && list.length) {
+        last = list[list.length - 1];
+        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
+      }
+      await sleep(500);
+    }
+    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
+    const published = (st.chapters || []).filter(c => c.title === '雨夜');
+    check('fq:publish', !!(last && last.status === 'done' && published.length === 1), {
+      status: last && last.status, stage: last && last.stage, error: last && last.error,
+      chapters: (st.chapters || []).map(c => ({ t: c.title, w: c.words, s: c.status })),
+      logs: ((last && last.logs) || []).slice(-8).map(l => l.text),
+    });
+    return { id: pj.id };
+  });
+
   /* ---------------- 7. 沙盒站点数据 + 项目章节状态 ---------------- */
   await phase('assert:mock-state', async () => {
     const host = getMock();

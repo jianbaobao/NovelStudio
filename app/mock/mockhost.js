@@ -113,16 +113,130 @@ class MockHost {
       }
       return this.html(res, this.loginPage());
     }
-    if (!this.logged(req) && p !== '/') {
+    // /fq 仿真站点不需要 cookie（浏览器用的是独立分区，避免被登录墙挡住）
+    if (!this.logged(req) && p !== '/' && p.indexOf('/fq') !== 0) {
       res.writeHead(302, { Location: '/login' });
       return res.end();
     }
+    // 番茄仿真站点
+    if (p === '/fq' || p === '/fq/author') return this.html(res, this.fqAuthorPage());
+    const mFqManage = p.match(/^\/fq\/main\/writer\/chapter-manage\/([\w-]+)/);
+    if (mFqManage) return this.html(res, this.fqManagePage(mFqManage[1]));
+    const mFqEditor = p.match(/^\/fq\/main\/writer\/book\/([\w-]+)\/chapter$/);
+    if (mFqEditor) return this.html(res, this.fqEditorPage(mFqEditor[1], u.searchParams.get('index') || '1'));
+    const mFqPublish = p.match(/^\/fq\/main\/writer\/book\/([\w-]+)\/publish$/);
+    if (mFqPublish) return this.html(res, this.fqPublishPage(mFqPublish[1], u.searchParams.get('index') || '1'));
+
     if (p === '/' || p === '/author') return this.html(res, this.dashboard());
     const mBook = p.match(/^\/author\/book\/([\w-]+)$/);
     if (mBook) return this.html(res, this.bookPage(mBook[1]));
     const mEditor = p.match(/^\/author\/book\/([\w-]+)\/chapter\/new$/);
     if (mEditor) return this.html(res, this.editorPage(mEditor[1], u.searchParams.get('index') || '1'));
     res.writeHead(404); res.end('not found');
+  }
+
+  /* ---------- 番茄仿真站点（/fq/...）：结构与真实作者后台一致 ---------- */
+  fqPage(title, body, script) {
+    return [
+      '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + title + '</title>',
+      '<style>',
+      'body{margin:0;background:#f5f6f8;color:#1d2129;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif}',
+      '.top{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:#fff;border-bottom:1px solid #e5e6eb}',
+      '.wrap{max-width:820px;margin:24px auto;padding:0 16px}',
+      '.card{background:#fff;border-radius:8px;padding:20px;margin-bottom:16px}',
+      '.item{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #f2f3f5}',
+      '.muted{color:#86909c;font-size:12px}',
+      'a{color:#165dff;text-decoration:none}',
+      '.arc-input{min-height:40px;padding:8px 0;font-size:20px;font-weight:600;outline:none;border-bottom:1px solid #e5e6eb}',
+      '.arc-input:empty:before{content:attr(data-placeholder);color:#c9cdd4;font-weight:400}',
+      '.ProseMirror{min-height:420px;padding:12px 0;outline:none;font-size:16px;line-height:1.9;white-space:pre-wrap}',
+      '.ProseMirror:empty:before{content:attr(data-placeholder);color:#c9cdd4}',
+      'button{background:#165dff;color:#fff;border:0;border-radius:6px;padding:8px 18px;font-size:14px;cursor:pointer}',
+      'button.ghost{background:#f2f3f5;color:#1d2129}',
+      '.bar{display:flex;justify-content:space-between;align-items:center;margin-top:16px}',
+      '.radio{display:inline-flex;align-items:center;gap:6px;margin-right:18px;cursor:pointer}',
+      '</style></head><body>',
+      body,
+      '<script>' + (script || '') + '</script>',
+      '</body></html>',
+    ].join('');
+  }
+
+  /** 作者后台首页：作品列表，卡片里有「章节管理」链接（真实站点就是这样） */
+  fqAuthorPage() {
+    const books = this.state.books.map(b => {
+      const id = b.id;
+      const enc = encodeURIComponent(b.title || '');
+      return '<div class="item"><div><b>' + b.title + '</b><div class="muted">主角：' + (b.protagonist || '—') + '</div></div>' +
+        '<a href="/fq/main/writer/chapter-manage/' + id + '&' + enc + '?type=1">章节管理</a></div>';
+    }).join('') || '<div class="muted">还没有作品</div>';
+    return this.fqPage('番茄作家助手·仿真',
+      '<div class="top"><span>番茄作家助手（仿真）</span><span class="muted">已登录</span></div>' +
+      '<div class="wrap"><div class="card"><h2>作品管理</h2>' + books + '</div></div>');
+  }
+
+  /** 章节管理页：列表 + 「新建章节」 */
+  fqManagePage(id) {
+    const book = this.state.books.find(b => b.id === id);
+    const chs = this.state.chapters.filter(c => c.bookId === id).sort((a, b) => a.index - b.index);
+    const list = chs.map(c => '<div class="item"><div><b>第' + c.index + '章 ' + (c.title || '') + '</b>' +
+      '<div class="muted">' + (c.words || 0) + ' 字 · ' + (c.status === 'published' ? '已发布' : '草稿') + '</div></div></div>').join('')
+      || '<div class="muted">还没有章节</div>';
+    const next = chs.length ? Math.max.apply(null, chs.map(c => c.index)) + 1 : 1;
+    return this.fqPage('章节管理·仿真',
+      '<div class="top"><span>番茄作家助手（仿真）</span><a href="/fq/author">作品管理</a></div>' +
+      '<div class="wrap"><div class="card"><h2>' + (book ? book.title : '未找到作品') + '</h2>' +
+      '<div style="margin:12px 0"><a href="/fq/main/writer/book/' + id + '/chapter?index=' + next + '"><button id="newChapterBtn">新建章节</button></a></div>' +
+      '</div><div class="card"><h3>章节列表</h3>' + list + '</div></div>');
+  }
+
+  /** 章节编辑页：标题/正文都是 contenteditable，右上角「下一步」，底部「保存中…/已保存」 */
+  fqEditorPage(id, index) {
+    const book = this.state.books.find(b => b.id === id);
+    const script = [
+      'var st=document.getElementById("saveState"); var t=null;',
+      'function markSaving(){ st.textContent="保存中…"; clearTimeout(t); t=setTimeout(function(){ st.textContent="已保存"; },900); }',
+      'var ed=document.getElementById("body");',
+      'ed.addEventListener("input", markSaving);',
+      'var tt=document.getElementById("title");',
+      'tt.addEventListener("input", markSaving);',
+      'document.getElementById("next").onclick=function(){',
+      '  sessionStorage.setItem("fqTitle", tt.innerText||"");',
+      '  sessionStorage.setItem("fqBody", ed.innerText||"");',
+      '  location.href="/fq/main/writer/book/' + id + '/publish?index=' + index + '";',
+      '};',
+    ].join('');
+    return this.fqPage('写章节·仿真',
+      '<div class="top"><span>番茄作家助手（仿真）</span><span class="muted">' + (book ? book.title : '') + '</span>' +
+      '<button id="next">下一步</button></div>' +
+      '<div class="wrap"><div class="card">' +
+      '<div class="arc-input" id="title" contenteditable="true" data-placeholder="第 ' + index + ' 章 请输入标题"></div>' +
+      '<div class="ProseMirror" id="body" contenteditable="true" data-placeholder="请输入正文"></div>' +
+      '<div class="bar"><span class="muted" id="saveState">已保存</span></div>' +
+      '</div></div>', script);
+  }
+
+  /** 发布设置页：选「立即发布」再点「发布」 */
+  fqPublishPage(id, index) {
+    const script = [
+      'var picked=false;',
+      'document.getElementById("immediate").onclick=function(){ picked=true; this.classList.add("on"); };',
+      'document.getElementById("pub").onclick=async function(){',
+      '  if(!picked){ document.getElementById("tip").textContent="请先选择发布方式"; return; }',
+      '  var body={bookId:' + JSON.stringify(id) + ',index:' + Number(index) + ',title:sessionStorage.getItem("fqTitle")||"",',
+      '    content:sessionStorage.getItem("fqBody")||"",status:"published"};',
+      '  var r=await fetch("/api/chapter",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});',
+      '  await r.json();',
+      '  location.href="/fq/main/writer/chapter-manage/' + id + '?type=1&ok=1";',
+      '};',
+    ].join('');
+    return this.fqPage('发布设置·仿真',
+      '<div class="top"><span>番茄作家助手（仿真）</span><span>发布设置</span></div>' +
+      '<div class="wrap"><div class="card"><h3>发布方式</h3>' +
+      '<div style="margin:14px 0"><span class="radio" id="immediate">立即发布</span><span class="radio">定时发布</span></div>' +
+      '<div class="muted" id="tip"></div>' +
+      '<div class="bar"><button class="ghost">取消</button><button id="pub">发布</button></div>' +
+      '</div></div>', script);
   }
 
   createBook(b, res) {
