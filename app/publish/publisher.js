@@ -72,6 +72,12 @@ class Publisher {
       const base = (doneChars / Math.max(1, totalChars)) * 100;
       emit({ type: 'chapter:begin', index: ch.index, title: ch.title, order: i + 1, total: chapters.length, percent: base });
 
+      // 番茄要求单章不少于 1000 字才能发布，太短先提醒（不阻断）
+      const words = countWords(ch.content || '');
+      if (words < 1000) {
+        emit({ type: 'warn', text: '第' + ch.index + '章只有 ' + words + ' 字，番茄通常要求单章 ≥1000 字，可能无法发布' });
+      }
+
       // 平台已有同名章节就不再重复发（本地区状态可能落后于真实平台）
       if (pub.skipExisting !== false && typeof driver.chapterExists === 'function') {
         const dup = await driver.chapterExists(ch.title || ('第' + ch.index + '章')).catch(function () { return false; });

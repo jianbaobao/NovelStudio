@@ -496,8 +496,10 @@ class SiteDriver {
         await sleep(2200);
         const u3 = String(await this.cdp.eval('location.href').catch(() => ''));
         this.emit({ type: 'meta', text: '当前页面：' + u3.replace(base, '') });
-        if (/\/book\//.test(u3) || await this.hasEditor().catch(() => false)) {
-          this.emit({ type: 'meta', text: '已进入《' + title + '》' });
+        // 关键：chapter-manage 就是这本书的章节页，这里已经有「新建章节」，
+        // 不能再往下走（以前会继续点书名，反而跳回 book-manage 把好页面丢掉）
+        if (/chapter-manage/.test(u3) || /\/book\//.test(u3) || await this.hasEditor().catch(() => false)) {
+          this.emit({ type: 'meta', text: '已进入《' + title + '》章节页' });
           return true;
         }
       }
@@ -529,7 +531,7 @@ class SiteDriver {
         await sleep(2000);
         const u2 = String(await this.cdp.eval('location.href').catch(() => ''));
         this.emit({ type: 'meta', text: '点「' + linkHit + '」后：' + u2.replace(base, '') });
-        if (/\/book\//.test(u2) || await this.hasEditor().catch(() => false)) {
+        if (/chapter-manage/.test(u2) || /\/book\//.test(u2) || await this.hasEditor().catch(() => false)) {
           this.emit({ type: 'meta', text: '已进入《' + title + '》作品页' });
           return true;
         }
@@ -548,12 +550,17 @@ class SiteDriver {
     if (m) {
       const id = m[1];
       this.emit({ type: 'meta', text: '落到读者页 /page/' + id + '，改用作者端地址重试' });
+      // 番茄真实的章节管理地址形如：
+      //   /main/writer/chapter-manage/7714341335389457470&<URL编码的书名>?type=1
+      // 这是从实际日志里拿到的结构，优先试它，比猜 book/<id> 靠谱。
+      const encTitle = encodeURIComponent(String(title || ''));
       const cands = [
+        '/main/writer/chapter-manage/' + id + '&' + encTitle + '?type=1',
+        '/main/writer/chapter-manage/' + id + '&' + encTitle,
+        '/main/writer/chapter-manage/' + id,
         '/main/writer/book/' + id,
         '/main/writer/book/' + id + '/chapter',
-        '/main/writer/book/' + id + '/chapter-manage',
         '/main/writer/book-manage/' + id,
-        '/main/writer/' + id,
       ];
       for (const c of cands) {
         await this.go(base + c);
