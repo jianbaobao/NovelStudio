@@ -17,6 +17,34 @@ const PLAN_SCHEMA = [
   '}',
 ].join('\n');
 
+/**
+ * 平台文风细则：七猫审核比番茄严格得多，要求文笔、逻辑、句子质量都过关。
+ * 这里把差异写成硬性要求注入提示词，避免「能过番茄、被七猫打回」。
+ */
+const PLATFORM_STYLE = {
+  qimao: [
+    '【七猫审核硬性要求（务必逐条满足）】',
+    'A. 文笔：用词准确、少用形容词堆砌；同一段里不要反复出现同一个词；不要网络口水词（绝了、破防、emo、yyds）。',
+    'B. 句子：禁止碎句流（「他抬头。他低头。他走了。」），也禁止长到一口气读不完的复句；一句一个意思。',
+    'C. 标点：只用常见的句号、逗号、问号、感叹号、引号；不要连用感叹号、不要用省略号拖节奏、不要通篇破折号。',
+    'D. 情节：每章必须有推进（人物处境或关系发生变化），禁止原地打转、禁止大段回忆注水。',
+    'E. 逻辑：人物行为要有动机，前后不能自相矛盾；伏笔要能回收。',
+    'F. 描写：写具体动作与细节（手在做什么、周围有什么声音），不要空写「他很愤怒」「气氛很紧张」这种概括。',
+    'G. 审核红线：不写血腥暴力细节、不写色情擦边、不写涉政涉恐、不美化犯罪、不出现真实品牌与真人姓名。',
+    'H. 标题与正文都要通顺，不能有病句、错别字。',
+  ],
+  fanqie: [
+    '【番茄风格】节奏快、爽点密、开篇强钩子；句子可以更短更直接。',
+  ],
+};
+
+function styleGuideFor(platform) {
+  const p = String(platform || '');
+  if (/七猫|qimao/i.test(p)) return PLATFORM_STYLE.qimao;
+  if (/番茄|fanqie/i.test(p)) return PLATFORM_STYLE.fanqie;
+  return [];
+}
+
 function planPrompt({ direction, count = 12, platform, hot }) {
   return [
     '你是一位签约过千万字作品的网文主编，擅长为番茄小说、七猫中文网这类免费阅读平台设计开局。',
@@ -32,12 +60,13 @@ function planPrompt({ direction, count = 12, platform, hot }) {
     '4. 每章大纲必须有明确目标、冲突、反转与结尾钩子，章与章之间要留因果链。',
     '5. 金手指必须带代价或限制，否则故事会失去张力。',
     hot ? '6. 当前热门元素（可参考，不要照抄）：' + hot : '',
+  ].concat(styleGuideFor(platform).map(function (s) { return s.replace('审核硬性要求', '书名与简介的审核硬性要求'); })).concat([
     'JSON 结构：',
     PLAN_SCHEMA,
-  ].filter(Boolean).join('\n');
+  ]).filter(Boolean).join('\n');
 }
 
-function chapterPrompt({ ctx, outlineItem, targetWords, refs, prevTail }) {
+function chapterPrompt({ ctx, outlineItem, targetWords, refs, prevTail, platform }) {
   return [
     '你是这部作品的执笔作者，正在写第 ' + outlineItem.index + ' 章。',
     '【作品设定】',
@@ -59,7 +88,7 @@ function chapterPrompt({ ctx, outlineItem, targetWords, refs, prevTail }) {
     '6. 不要写「他抬头。他低头。他走了。」这种碎句流，也不要通篇整齐地对仗。',
     '7. 只输出小说正文本身：第一句就是故事内容，最后一句就是故事内容。',
     '8. 禁止出现「第几章」「本章完」「字数」「以上」之类字样，禁止输出任何说明、提纲或自我点评。',
-  ].filter(Boolean).join('\n');
+  ].concat(styleGuideFor(platform)).filter(Boolean).join('\n');
 }
 
 function summaryPrompt({ title, content }) {

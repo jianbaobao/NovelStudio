@@ -2445,6 +2445,75 @@ it('sanitizeContent()：正常的对话与引号不受影响', function () {
   assert.equal(CORE.sanitizeContent(s), s);
 });
 
+suite('util/core.js · 七猫文笔体检');
+
+it('styleCheck()：干净文本应通过', function () {
+  const s = '雨点砸在铁皮上，声音密得像有人在屋顶上撒豆子。陆昭把票根又看了一遍，上面的时间已经过去了十七分钟。他抬手推开那扇半掩的门，屋里没有人。';
+  const r = CORE.styleCheck(s);
+  assert.equal(r.ok, true, JSON.stringify(r.issues));
+});
+
+it('styleCheck()：能发现网络口水词', function () {
+  const r = CORE.styleCheck('这一手绝了，真的破防。');
+  assert.equal(r.ok, false);
+  assert.ok(r.issues.some(function (i) { return i.key === 'cliche'; }));
+});
+
+it('styleCheck()：能发现连续感叹号与省略号滥用', function () {
+  const r = CORE.styleCheck('不可能！！！你说什么…………');
+  assert.ok(r.issues.some(function (i) { return i.key === 'bang'; }));
+  assert.ok(r.issues.some(function (i) { return i.key === 'ellipsis'; }));
+});
+
+it('styleCheck()：能发现碎句流', function () {
+  const r = CORE.styleCheck('他抬头。他低头。他走了。他坐下。');
+  assert.ok(r.issues.some(function (i) { return i.key === 'choppy'; }), JSON.stringify(r.issues));
+});
+
+it('polishText()：清理口水词与标点连用，不改原意', function () {
+  const out = CORE.polishText('这手绝了！！！他停下来，，看着她。。');
+  assert.equal(out.indexOf('绝了'), -1);
+  assert.equal(out.indexOf('！！'), -1);
+  assert.ok(out.indexOf('他停下来') >= 0);
+});
+
+const VOICE = req('util/voicecmd.js');
+
+suite('util/voicecmd.js · 语音指令解析');
+
+it('parseCommand()：打开平台', function () {
+  assert.equal(VOICE.parseCommand('打开七猫').intent, 'open_qimao');
+  assert.equal(VOICE.parseCommand('打开番茄作家助手').intent, 'open_fanqie');
+});
+
+it('parseCommand()：章节数（阿拉伯与中文数字）', function () {
+  assert.deepEqual(VOICE.parseCommand('写5章').args, { count: 5 });
+  assert.deepEqual(VOICE.parseCommand('开始写三章').args, { count: 3 });
+});
+
+it('parseCommand()：「只写不发布」不能被「发布」抢走', function () {
+  assert.equal(VOICE.parseCommand('只写不发布').intent, 'write_only');
+  assert.equal(VOICE.parseCommand('发布').intent, 'publish_now');
+});
+
+it('parseCommand()：停止 / 清理 / 自检 / 导出', function () {
+  assert.equal(VOICE.parseCommand('停止').intent, 'stop');
+  assert.equal(VOICE.parseCommand('清理草稿').intent, 'clean_drafts');
+  assert.equal(VOICE.parseCommand('运行自检').intent, 'diag');
+  assert.equal(VOICE.parseCommand('导出日志').intent, 'export_log');
+});
+
+it('parseCommand()：切平台与调速', function () {
+  assert.equal(VOICE.parseCommand('切到七猫').args.platform, 'qimao');
+  assert.equal(VOICE.parseCommand('速度调到3').args.speed, 3);
+  assert.equal(VOICE.parseCommand('快一点').args.delta, 0.5);
+});
+
+it('parseCommand()：听不懂时给 unknown 且不误判', function () {
+  assert.equal(VOICE.parseCommand('今天天气不错').intent, 'unknown');
+  assert.equal(VOICE.parseCommand('').intent, 'none');
+});
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

@@ -129,6 +129,7 @@ class Writer {
       let lastEmit = 0;
       const res = await this.ai.chapter({
         ctx, outlineItem: item, targetWords: words, refs, prevTail, signal,
+        platform: fresh.run.platform === 'qimao' ? '七猫中文网' : '番茄小说',
         onDelta: (d) => {
           buf += d;
           const now = Date.now();
@@ -141,7 +142,23 @@ class Writer {
         onProgress: (u) => { this.emit(onEvent, Object.assign({ type: 'usage', index: index }, u)); },
       });
       // 模型偶尔会把「不要写章节号/字数控制在…」这类提示词抄进正文，这里统一清掉
-      const content = sanitizeContent(res.content);
+      const isQimao = (fresh.run && fresh.run.platform) === 'qimao';
+      let content = sanitizeContent(res.content);
+      if (isQimao) {
+        // 七猫审核严格：先做安全的轻度清理，再体检并把问题报给界面
+        const core = require('../util/core.js');
+        content = core.sanitizeContent(core.polishText(content));
+        const chk = core.styleCheck(content);
+        if (!chk.ok) {
+          this.emit(onEvent, {
+            type: 'warn',
+            text: '七猫文笔体检发现 ' + chk.issues.length + ' 类问题：' +
+              chk.issues.map(function (i) { return i.label + '×' + i.count; }).join('、'),
+          });
+        } else {
+          this.emit(onEvent, { type: 'meta', text: '七猫文笔体检通过' });
+        }
+      }
       const w = countWords(content);
       const cleanTitle = String(item.title || '').replace(/^\s*第[0-9一二三四五六七八九十百千]+章[\s　:：、.·-]*/, '').trim();
       this.projects.upsertChapter(projectId, {

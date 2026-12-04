@@ -481,7 +481,7 @@ class AI {
     }
     const text = await this.chat({
       system: '你是中文网络小说作者，文笔干净、有画面感，严格按要求输出正文。',
-      user: prompts.chapterPrompt({ ctx: ctx, outlineItem: outlineItem, targetWords: targetWords, refs: p.refs, prevTail: p.prevTail }),
+      user: prompts.chapterPrompt({ ctx: ctx, outlineItem: outlineItem, targetWords: targetWords, refs: p.refs, prevTail: p.prevTail, platform: p.platform }),
       temperature: this.raw().temperature || 1.15,
       onDelta: p.onDelta,
       onProgress: p.onProgress,

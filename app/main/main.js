@@ -373,6 +373,16 @@ function registerIpc() {
     return res;
   });
 
+  // 语音指令解析（解析逻辑在 util/voicecmd.js，纯函数，可单测）
+  handle('voice:parse', async (payload) => {
+    const v = require('../util/voicecmd.js');
+    return v.parseCommand(payload && payload.text);
+  });
+  handle('voice:help', async () => {
+    const v = require('../util/voicecmd.js');
+    return { text: '可以说：' + v.HELP_TEXT };
+  });
+
   handle('browser:analyze', async () => {
     const tab = browser.active && browser.active();
     if (!tab) throw new Error('没有打开的浏览器标签');

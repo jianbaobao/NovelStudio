@@ -59,6 +59,15 @@
           </div>
         </div>
         <div class="view-scroll">
+          <div class="card" id="voiceBar" style="border:1px solid var(--line,#2a2f3a)">
+            <div class="card-head"><h2>语音指令</h2><span class="hint">说一句话就执行：打开七猫 / 开始写三章 / 只写不发布 / 清理草稿（Ctrl+Shift+V 随时唤出）</span></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input id="voiceText" class="input" placeholder="例：切到七猫，写三章，速度调到3" style="flex:1;min-width:240px">
+              <button class="btn ghost small" id="voiceMic" type="button">🎤 语音</button>
+              <button class="btn primary small" id="voiceSend" type="button">执行</button>
+            </div>
+            <div id="voiceOut" class="hint" style="margin-top:8px" hidden></div>
+          </div>
           <div class="card">
             <div class="card-head"><h2>方向与思路</h2><span class="hint">写下你想写的方向，AI 会据此推演题材、书名、主角与节奏</span></div>
             <textarea id="direction" class="input area" rows="4" placeholder="例如：都市灵异 + 外科医生主角，开局被死者家属塞了一张写着自己名字的病危通知书，要求节奏快、每章一个反转、男主冷静克制。"></textarea>

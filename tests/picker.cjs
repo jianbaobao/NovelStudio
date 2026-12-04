@@ -238,6 +238,25 @@ async function runPicker(opts) {
     check('studio:log-export', !!before, { button: before, dataDir: String(dir).slice(0, 40) });
   } catch (e) { check('studio:log-export', false, e.message); }
 
+  // 4.4a001) 语音指令：先说一句话，确认真的执行了（切平台）
+  try {
+    await js("(function(){ var b=document.querySelector('[data-view=studio]'); if(b) b.click(); return true; })()");
+    await sleep(300);
+    const has = await js("!!document.getElementById('voiceText')");
+    check('studio:voice-bar', !!has, { has: !!has });
+    // 直接调解析器，确认「切到七猫」能落到 set_platform
+    const parsedRaw = await js("window.api.invoke('voice:parse', { text: '切到七猫' })");
+    const parsed = (parsedRaw && parsedRaw.data) ? parsedRaw.data : parsedRaw;
+    check('studio:voice-parse', !!(parsed && parsed.intent === 'set_platform' && parsed.args && parsed.args.platform === 'qimao'), {
+      intent: parsed && parsed.intent, args: parsed && parsed.args,
+    });
+    // 走一遍输入框 + 回车，确认真的改了平台下拉框
+    await js("(function(){ var el=document.getElementById('voiceText'); el.value='切到番茄'; el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); return true; })()");
+    await sleep(900);
+    const pf = await js("(document.getElementById('platform')||{}).value");
+    check('studio:voice-exec', pf === 'fanqie', { platform: pf });
+  } catch (e) { check('studio:voice-bar', false, e.message); }
+
   // 4.4b000) 发布试跑开关存在
   try {
     const has = await js("!!document.getElementById('dryRunPublish')");

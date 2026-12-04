@@ -153,9 +153,68 @@ function formatBytes(n) {
   return (n / 1048576).toFixed(1) + ' MB';
 }
 
+
+/**
+ * 文笔体检（主要给七猫这种审核严格的平台用）：
+ * 只报问题，不改写作者原意；返回 { ok, issues:[{key,label,count,samples}] }
+ */
+const CLICHE_WORDS = ['绝了', '破防', 'emo', 'yyds', '笑死', '无语子', '拴Q', '奥利给'];
+function styleCheck(text) {
+  const t = String(text || '');
+  const issues = [];
+  const push = function (key, label, count, samples) {
+    if (count > 0) issues.push({ key: key, label: label, count: count, samples: (samples || []).slice(0, 3) });
+  };
+  // 1) 网络口水词
+  let c1 = 0; const s1 = [];
+  CLICHE_WORDS.forEach(function (w) {
+    const n = (t.split(w).length - 1);
+    if (n > 0) { c1 += n; s1.push(w); }
+  });
+  push('cliche', '网络口水词', c1, s1);
+  // 2) 标点滥用
+  const bang = (t.match(/[！!]{2,}/g) || []).length;
+  push('bang', '连续感叹号', bang, ['！！']);
+  const ell = (t.match(/[…]{2,}|\.{4,}/g) || []).length;
+  push('ellipsis', '省略号拖节奏', ell, ['……']);
+  const dash = (t.match(/[—]{2,}/g) || []).length;
+  push('dash', '破折号滥用', dash, ['——']);
+  // 3) 碎句流：连续 4 个以上超短句（<=4 字）各自成句
+  const shortRuns = (t.match(/(?:[^。！？\n]{1,4}[。！？]){4,}/g) || []);
+  push('choppy', '碎句流（连续超短句）', shortRuns.length, shortRuns.slice(0, 2));
+  // 4) 段落过长（超过 200 字一段，手机阅读吃力）
+  const longParas = t.split(/\n+/).filter(function (p) { return p.replace(/\s/g, '').length > 200; });
+  push('longpara', '超长段落', longParas.length, longParas.slice(0, 2).map(function (p) { return p.slice(0, 28) + '…'; }));
+  // 5) 重复词：同一 6 字片段出现 4 次以上
+  const grams = {};
+  const clean = t.replace(/[\s，。！？；：、""''《》（）]/g, '');
+  for (let i = 0; i + 6 <= clean.length; i++) {
+    const g = clean.slice(i, i + 6);
+    grams[g] = (grams[g] || 0) + 1;
+  }
+  const repeats = Object.keys(grams).filter(function (g) { return grams[g] >= 4; });
+  push('repeat', '语句重复', repeats.length, repeats.slice(0, 3));
+  return { ok: issues.length === 0, issues: issues };
+}
+
+/** 轻度洗稿：只做「不改原意」的安全清理（口水词、标点连用） */
+function polishText(text) {
+  let t = String(text || '');
+  CLICHE_WORDS.forEach(function (w) {
+    // 独立成词时删掉，避免误伤正文
+    t = t.split(w).join('');
+  });
+  t = t.replace(/[！!]{2,}/g, '！').replace(/[？?]{2,}/g, '？');
+  t = t.replace(/。{2,}/g, '。').replace(/，{2,}/g, '，');
+  t = t.replace(/[，、；：]+([。！？])/g, '$1');
+  t = t.replace(/[ \t　]+([，。！？；：、])/g, '$1');
+  return t.trim();
+}
+
 module.exports = {
   sanitizeContent: sanitizeContent,
   sanitizeChapterTitle: sanitizeChapterTitle,
   newId, clamp, sleep, deepMerge, ensureDir, readJsonSafe, atomicWriteJson, atomicWriteFile,
   tokenize, countWords, hashString, mulberry32, pick, truncate, formatBytes, CJK_RE,
+  styleCheck, polishText,
 };

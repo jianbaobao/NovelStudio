@@ -1613,3 +1613,147 @@ window.__ns = {
 };
 
 boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20px">启动失败：' + e.message + '</pre>'; });
+
+/* ================== 语音指令（像对话一样操作） ================== */
+(function initVoice() {
+  const box = document.getElementById('voiceBar');
+  if (!box) return;
+  const input = document.getElementById('voiceText');
+  const micBtn = document.getElementById('voiceMic');
+  const sendBtn = document.getElementById('voiceSend');
+  const out = document.getElementById('voiceOut');
+  let rec = null;
+  let listening = false;
+
+  function say(msg, kind) {
+    out.textContent = msg;
+    out.style.color = kind === 'err' ? 'var(--err,#f87171)' : (kind === 'ok' ? 'var(--ok,#4ade80)' : '');
+    out.hidden = false;
+  }
+
+  async function exec(raw) {
+    if (!raw || !raw.trim()) return;
+    let res;
+    try { res = await invoke('voice:parse', { text: raw }); }
+    catch (e) { say('解析失败：' + e.message, 'err'); return; }
+    const intent = res.intent;
+    const args = res.args || {};
+    say('🎤 ' + raw + ' → ' + (res.reply || intent));
+
+    const clickNav = function (view) {
+      const b = document.querySelector('.rail-btn[data-view="' + view + '"]');
+      if (b) b.click();
+    };
+    try {
+      switch (intent) {
+        case 'open_fanqie': {
+          clickNav('browser');
+          const b = document.getElementById('btnOpenFanqie'); if (b) b.click();
+          break;
+        }
+        case 'open_qimao': {
+          clickNav('browser');
+          const b = document.getElementById('btnOpenQimao'); if (b) b.click();
+          break;
+        }
+        case 'stop': {
+          const b = document.getElementById('btnStop'); if (b && !b.disabled) b.click();
+          break;
+        }
+        case 'clean_drafts': {
+          clickNav('settings');
+          const b = document.getElementById('btnCleanDrafts'); if (b) b.click();
+          break;
+        }
+        case 'diag': {
+          clickNav('settings');
+          const b = document.getElementById('btnDiag'); if (b) b.click();
+          break;
+        }
+        case 'export_log': {
+          const b = document.getElementById('jobLogExport'); if (b) b.click();
+          break;
+        }
+        case 'set_chapters': {
+          clickNav('studio');
+          const el = document.getElementById('chaptersPerRun');
+          if (el && args.count) { el.value = String(args.count); el.dispatchEvent(new Event('change', { bubbles: true })); say('章节数已设为 ' + args.count, 'ok'); }
+          break;
+        }
+        case 'set_platform': {
+          clickNav('studio');
+          const el = document.getElementById('platform');
+          if (el && args.platform) { el.value = args.platform; el.dispatchEvent(new Event('change', { bubbles: true })); say('平台已切到 ' + (args.platform === 'qimao' ? '七猫' : '番茄'), 'ok'); }
+          break;
+        }
+        case 'set_speed': {
+          const el = document.getElementById('typingSpeed');
+          if (el) {
+            let v = Number(el.value) || 1.8;
+            if (args.speed) v = args.speed;
+            if (args.delta) v = Math.max(0.5, Math.min(10, v + args.delta));
+            el.value = String(v); el.dispatchEvent(new Event('change', { bubbles: true }));
+            say('打字速度 ' + v + '×', 'ok');
+          }
+          break;
+        }
+        case 'open_view': { clickNav(args.view); break; }
+        case 'write_only': {
+          clickNav('studio');
+          const b = document.getElementById('btnWriteOnly'); if (b) b.click();
+          break;
+        }
+        case 'publish_now': {
+          clickNav('studio');
+          const b = document.getElementById('btnAutopilot'); if (b) b.click();
+          break;
+        }
+        case 'help': {
+          const h = await invoke('voice:help'); say(h.text || '');
+          break;
+        }
+        default:
+          say('没听懂「' + raw + '」。说「帮助」可以听指令列表。', 'err');
+      }
+    } catch (e) { say('执行失败：' + e.message, 'err'); }
+    input.value = '';
+  }
+
+  sendBtn && (sendBtn.onclick = function () { exec(input.value); });
+  input && (input.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); exec(input.value); } });
+
+  micBtn && (micBtn.onclick = function () {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      say('这个环境没有内置语音识别。请按 Win+H 用 Windows 语音输入，把话打进上面的框再回车。', 'err');
+      input.focus();
+      return;
+    }
+    if (listening) { try { rec.stop(); } catch (e) {} return; }
+    rec = new SR();
+    rec.lang = 'zh-CN';
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.onstart = function () { listening = true; micBtn.textContent = '🎙 正在听…'; say('请说话…'); };
+    rec.onerror = function (e) {
+      listening = false; micBtn.textContent = '🎤 语音';
+      say('语音识别不可用（' + (e.error || '') + '）。请用 Win+H 语音输入到输入框。', 'err');
+      input.focus();
+    };
+    rec.onend = function () { listening = false; micBtn.textContent = '🎤 语音'; };
+    rec.onresult = function (ev) {
+      const t = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
+      if (t) { input.value = t; exec(t); }
+    };
+    try { rec.start(); } catch (e) { say('无法启动语音：' + e.message, 'err'); }
+  });
+
+  // 全局快捷键：Ctrl+Shift+V 聚焦语音输入（随时说话）
+  document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey && e.shiftKey && (e.key === 'V' || e.key === 'v')) {
+      e.preventDefault();
+      input.focus();
+    }
+  });
+})();
+
