@@ -1060,31 +1060,10 @@ class SiteDriver {
         'var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
         'if(cx>=0&&cy>=0&&cx<=vw&&cy<=vh){ var vis=getComputedStyle(e).visibility; if(vis!=="hidden") best={x:Math.round(cx),y:Math.round(cy),w:Math.round(r.width)}; }}' +
         'return best;})()').catch(function () { return null; });
-      if (!pos) { await closeModals(); await sleepMs(800); continue; }
-      if (pos.x >= 0 && pos.y >= 0 && pos.w > 0) {
+      if (pos && pos.x >= 0 && pos.y >= 0 && pos.w > 0) {
         await this.cdp.click(pos.x, pos.y);
-      } else if (!pos) {
-        // 视口内没有可点的「删除」：先关掉一堆残留弹层，再重来
-        await closeModals();
-        await sleepMs(600);
-        await this.cdp.eval('(function(words){var trs=document.querySelectorAll("tr");' +
-          'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
-          'var hit=false; for(var k=0;k<words.length;k++){ if(t.indexOf(words[k])>=0){hit=true;break;} }' +
-          'if(!hit) continue; var d=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
-          'if(d){d.click();} return true;}return false;})(' + JSON.stringify(words) + ')').catch(function () { return false; });
-        await sleepMs(2200);
-        const pos2 = await this.cdp.eval('(function(){' +
-          'var vw=window.innerWidth||1200, vh=window.innerHeight||800;' +
-          'var s=document.querySelectorAll("span");' +
-          'for(var i=s.length-1;i>=0;i--){var e=s[i]; if(e.children.length) continue;' +
-          'if((e.textContent||"").trim()!=="删除") continue;' +
-          'var p=e,g=0,ok=false; while(p&&g<14){ if((p.textContent||"").indexOf("不可恢复")>=0){ok=true;break;} p=p.parentElement; g++; }' +
-          'if(!ok) continue; var r=e.getBoundingClientRect();' +
-          'var cx=r.x+r.width/2,cy=r.y+r.height/2;' +
-          'if(cx>=0&&cy>=0&&cx<=vw&&cy<=vh&&r.width>6) return {x:Math.round(cx),y:Math.round(cy)};} return null;})()').catch(function () { return null; });
-        if (pos2) { await this.cdp.click(pos2.x, pos2.y); }
       } else {
-        // 兜底：DOM 指针事件
+        // 弹层按钮在负坐标（页面把弹层推到屏幕外）时，直接派发完整指针事件序列
         await this.cdp.eval('(function(){var s=document.querySelectorAll("span");var tg=null;' +
           'for(var i=0;i<s.length;i++){var e=s[i];if(e.children.length)continue;' +
           'if((e.textContent||"").trim()!=="删除")continue;' +
@@ -1095,7 +1074,6 @@ class SiteDriver {
           'var ev=(tp.indexOf("pointer")===0)?new PointerEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,pointerId:1,pointerType:"mouse",isPrimary:true}):new MouseEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,button:0});' +
           'tg.dispatchEvent(ev);});return true;})()').catch(function () { return false; });
       }
-      await sleepMs(2600);
       const after = await countDrafts();
       deleted.push({ name: hit, before: before, after: after });
       this.emit({ type: 'meta', text: '删除测试草稿：' + hit + '（' + before + ' → ' + after + '）' });
