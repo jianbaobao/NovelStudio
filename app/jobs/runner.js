@@ -226,9 +226,17 @@ class JobRunner extends EventEmitter {
         const landed1 = exist1 ? true : await drv.createBook(meta1, { isAborted: () => job.cancelRequested || signal.aborted });
         projects.update(spec.projectId, { meta: Object.assign({}, fresh.meta, { platformCreatedAt: Date.now(), platformLanded: !!landed1 }) });
       }
-      let pending = fresh.chapters.filter(c => c.content && c.status !== 'published');
-      if (spec.onlyIndex) pending = pending.filter(c => c.index === spec.onlyIndex);
-      pending = pending.slice(0, spec.chaptersPerRun || 99);
+      // 待发布 = 有正文且未发布。失败(written/failed/publishing)的也要重新上传，
+      // 并按章节序号升序排队，保证平台上的顺序不会乱。
+      let pending = fresh.chapters
+        .filter(c => c.content && c.status !== 'published')
+        .sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+      if (spec.onlyIndex) pending = pending.filter(c => Number(c.index) === Number(spec.onlyIndex));
+      const limit = Number(spec.chaptersPerRun) || 99;
+      pending = pending.slice(0, limit);
+      if (pending.length) {
+        onEvent({ type: 'meta', text: '本轮待发布：' + pending.map(c => c.index).join('、') + '（按序号升序）' });
+      }
       if (!pending.length) throw new Error('没有待发布的章节');
       onEvent({ type: 'phase', phase: 'publish', text: spec.dryRunPublish ? '发布试跑：只填内容，不点发布' : '开始发布 ' + pending.length + ' 章' });
       const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8) });

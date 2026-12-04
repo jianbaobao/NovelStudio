@@ -251,7 +251,7 @@ function createMainWindow() {
   mainWindow.on('move', () => { persist(); });
   // 后台运行：点×只是隐藏到托盘，任务继续跑；真正退出走托盘菜单或 Ctrl+Q
   mainWindow.on('close', (e) => {
-    const noTray = !!process.env.NS_E2E || !!process.env.NS_E2E_PICKER || process.env.NS_NO_TRAY === '1';
+    const noTray = isE2EArg || !!process.env.NS_E2E || !!process.env.NS_E2E_PICKER || process.env.NS_NO_TRAY === '1';
     if (isQuitting || !backgroundEnabled() || noTray) return;
     e.preventDefault();
     persist();
@@ -784,14 +784,23 @@ if (process.env.NS_ENABLE_GPU !== '1') {
   app.commandLine.appendSwitch('disable-gpu-sandbox');
 }
 
-// 单实例锁：后台运行时不希望开第二个进程抢浏览器/数据库
-const gotLock = (function () {
-  try { return app.requestSingleInstanceLock(); } catch (e) { return true; }
-})();
-if (!gotLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => { try { showMainWindow(); } catch (e) {} });
+// 单实例锁：后台运行时不希望开第二个进程抢浏览器/数据库。
+// 注意：E2E/自检/独立数据目录场景必须跳过——它们用的是临时 userData，
+// 如果在这里抢锁，会和残留进程互相打架，导致整个测试进程直接 quit。
+const isE2EArg = process.argv.some(function (a) {
+  return /^--e2e/.test(String(a)) || /^--e2e-picker$/.test(String(a));
+});
+const skipLock = isE2EArg || !!process.env.NS_E2E || !!process.env.NS_E2E_PICKER ||
+  !!process.env.NS_DATA_DIR || !!process.env.NS_REAL_PROBE || !!process.env.NS_BG_PROBE;
+if (!skipLock) {
+  const gotLock = (function () {
+    try { return app.requestSingleInstanceLock(); } catch (e) { return true; }
+  })();
+  if (!gotLock) {
+    app.quit();
+  } else {
+    app.on('second-instance', () => { try { showMainWindow(); } catch (e) {} });
+  }
 }
 
 app.whenReady().then(async () => {
@@ -799,7 +808,7 @@ app.whenReady().then(async () => {
   bootstrap();
   registerIpc();
   createMainWindow();
-  if (backgroundEnabled() && !process.env.NS_E2E && !process.env.NS_E2E_PICKER && process.env.NS_NO_TRAY !== '1') {
+  if (backgroundEnabled() && !isE2EArg && !process.env.NS_E2E && !process.env.NS_BG_PROBE && process.env.NS_NO_TRAY !== '1') {
     ensureTray();
   }
   // 后台运行自检：关窗后进程应仍在、托盘应存在
@@ -1527,7 +1536,9 @@ app.whenReady().then(async () => {
       const watchdog = setTimeout(() => {
         try { fs.appendFileSync(crashLog, 'TIMEOUT after ' + budgetMs + 'ms' + String.fromCharCode(10)); } catch (e) {}
         console.log('E2E_TIMEOUT after ' + budgetMs + 'ms');
-        dump({ ok: false, fatal: 'e2e 超时（' + budgetMs + 'ms）' });
+        let partial = null;
+        try { partial = global.__nsE2EState ? global.__nsE2EState() : null; } catch (e) {}
+        dump({ ok: false, fatal: 'e2e 超时（' + budgetMs + 'ms）', partial: partial });
         app.exit(4);
       }, budgetMs);
       if (watchdog.unref) watchdog.unref();
@@ -1568,7 +1579,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   // 后台运行时不要退出（托盘还在）；E2E 与显式退出时正常结束
-  const noTray = !!process.env.NS_E2E || !!process.env.NS_E2E_PICKER || process.env.NS_NO_TRAY === '1';
+  const noTray = isE2EArg || !!process.env.NS_E2E || !!process.env.NS_E2E_PICKER || process.env.NS_NO_TRAY === '1';
   if (noTray || !backgroundEnabled()) { if (!isMac) app.quit(); }
 });
 app.on('before-quit', () => { isQuitting = true; });

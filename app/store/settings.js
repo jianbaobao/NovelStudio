@@ -48,8 +48,13 @@ const DEFAULTS = {
     saveDraftFirst: false,
     chapterGapMs: 2600,
     retry: 2,
-    stopOnError: true,
+    // 出错就停：关掉后单章失败不影响后面的章节继续上传
+    stopOnError: false,
     fillBookMeta: true,
+    // 本轮失败章节自动补传一次（不重发已成功的）
+    autoRetryFailed: true,
+    // 单章看门狗：超过这个时间没有进展就强制跳过，避免整单卡死
+    chapterTimeoutMs: 540000,
   },
   sites: {
     mock: {

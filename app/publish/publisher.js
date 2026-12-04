@@ -1,6 +1,8 @@
 'use strict';
 const { sleep, countWords, truncate } = require('../util/core.js');
 
+function metaOrDefault(meta) { return meta && typeof meta === 'object' ? meta : {}; }
+
 class Publisher {
   constructor(opts) {
     this.settings = opts.settings;
@@ -41,12 +43,14 @@ class Publisher {
       }
     }
 
+    // 平台上的作品名可能和本地书名不同（改过名），允许用「平台作品名」覆盖。
+    // 提到函数顶层：下面的「失败补传」也要用它重新进作品页。
+    const metaForOpen = p.platformTitle
+      ? Object.assign({}, metaOrDefault(project.meta), { title: p.platformTitle })
+      : metaOrDefault(project.meta);
+
     // 0.5 再进入这本书的章节页（番茄的编辑器挂在具体作品下，不进作品就找不到「新建章节」）
     if (typeof driver.openBook === 'function') {
-      // 平台上的作品名可能和本地书名不同（改过名），允许用「平台作品名」覆盖
-      const metaForOpen = p.platformTitle
-        ? Object.assign({}, project.meta, { title: p.platformTitle })
-        : project.meta;
       const entered = await driver.openBook(metaForOpen, { isAborted: () => signal && signal.aborted }).catch((e) => {
         emit({ type: 'warn', text: '进入作品失败：' + e.message });
         return false;
@@ -69,12 +73,30 @@ class Publisher {
       }
     }
 
-    // 2. 逐章
-    for (let i = 0; i < chapters.length; i++) {
+    // 2. 逐章（严格按章节序号升序，避免平台上的顺序错乱）
+    const ordered = chapters.slice().sort(function (a, b) {
+      return (Number(a.index) || 0) - (Number(b.index) || 0);
+    });
+    const perChapterMs = Number(this.settings.get('publish.chapterTimeoutMs', 0)) || 9 * 60 * 1000;
+    const withWatchdog = async (label, fn) => {
+      let timer = null;
+      try {
+        return await Promise.race([
+          fn(),
+          new Promise(function (_, reject) {
+            timer = setTimeout(function () {
+              reject(new Error(label + '超过 ' + Math.round(perChapterMs / 1000) + ' 秒没有进展，已强制跳过（避免整单卡死）'));
+            }, perChapterMs);
+          }),
+        ]);
+      } finally { if (timer) clearTimeout(timer); }
+    };
+
+    for (let i = 0; i < ordered.length; i++) {
       if (signal && signal.aborted) break;
-      const ch = chapters[i];
+      const ch = ordered[i];
       const base = (doneChars / Math.max(1, totalChars)) * 100;
-      emit({ type: 'chapter:begin', index: ch.index, title: ch.title, order: i + 1, total: chapters.length, percent: base });
+      emit({ type: 'chapter:begin', index: ch.index, title: ch.title, order: i + 1, total: ordered.length, percent: base });
 
       // 番茄要求单章不少于 1000 字才能发布，太短先提醒（不阻断）
       const words = countWords(ch.content || '');
@@ -87,7 +109,7 @@ class Publisher {
         const dup = await driver.chapterExists(ch.title || ('第' + ch.index + '章')).catch(function () { return false; });
         if (dup) {
           emit({ type: 'meta', text: '平台已有「' + (ch.title || ('第' + ch.index + '章')) + '」，跳过这一章' });
-          this.projects.upsertChapter(project.id, { index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: 'skip-existing' });
+          this.projects.upsertChapter(project.id, { index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: 'skip' });
           results.push({ index: ch.index, ok: true, mode: 'skip-existing' });
           doneChars += countWords(ch.content);
           continue;
@@ -99,62 +121,79 @@ class Publisher {
       while (attempt <= (pub.retry || 0) && !ok) {
         attempt++;
         try {
-          await driver.ensureChapterEditor(ch.index);
-          await driver.fillChapterSerial(ch.index);
-          await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));
-          emit({ type: 'phase', phase: 'typing', text: '开始逐字写入第 ' + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
+          await withWatchdog('第' + ch.index + '章写入', async () => {
+            await driver.ensureChapterEditor(ch.index);
+            // 章节序号必须真的写进去：序号错了，平台上的顺序就全乱。
+            // 'nofield' 表示页面没有这个字段（允许），只有 'mismatch' 才是真错。
+            const serialState = await driver.fillChapterSerial(ch.index);
+            if (serialState === 'mismatch' || serialState === false) {
+              throw new Error('章节序号没写进「' + ch.index + '」，为避免顺序错乱已中止本章');
+            }
+            await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));
+            emit({ type: 'phase', phase: 'typing', text: '开始逐字写入第 ' + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
 
-          // 没显式给 speed 时不要传，交给 driver 用设置里的默认速度（否则会强制成 1×，慢一倍）
-          const speedOpt = (p && Number(p.speed) > 0) ? { speed: Number(p.speed) } : {};
-          const typed = await driver.typeContent(ch.content, speedOpt, {
-            isAborted: () => (signal && signal.aborted),
-            onProgress: (pr) => {
-              const overall = ((doneChars + (pr.typed / Math.max(1, pr.total)) * countWords(ch.content)) / Math.max(1, totalChars)) * 100;
-              const elapsed = Date.now() - started;
-              const eta = overall > 1 ? (elapsed / overall) * (100 - overall) : 0;
-              emit({ type: 'typing', index: ch.index, typed: pr.typed, total: pr.total, percent: overall, etaMs: eta });
-            },
-          });
-          if (typed && typed.aborted) { emit({ type: 'warn', text: '已取消' }); return results; }
+            const speedOpt = (p && Number(p.speed) > 0) ? { speed: Number(p.speed) } : {};
+            const typed = await driver.typeContent(ch.content, speedOpt, {
+              isAborted: () => (signal && signal.aborted),
+              onProgress: (pr) => {
+                const overall = ((doneChars + (pr.typed / Math.max(1, pr.total)) * countWords(ch.content)) / Math.max(1, totalChars)) * 100;
+                const elapsed = Date.now() - started;
+                const eta = overall > 1 ? (elapsed / overall) * (100 - overall) : 0;
+                emit({ type: 'typing', index: ch.index, typed: pr.typed, total: pr.total, percent: overall, etaMs: eta });
+              },
+            });
+            if (typed && typed.aborted) { const e = new Error('已取消'); e.aborted = true; throw e; }
+            await sleep(this.settings.get('typing.afterTypeDelayMs', 1200));
 
-          await sleep(this.settings.get('typing.afterTypeDelayMs', 1200));
+            // 发布前校验：页面里实际落下的字数应与本地一致，防止漏字/被编辑器截断
+            const pageWords = await driver.currentWords().catch(() => 0);
+            const localWords = countWords(ch.content);
+            if (pageWords > 0 && localWords > 0 && pageWords < localWords * 0.95) {
+              emit({ type: 'warn', text: '第' + ch.index + '章页面字数(' + pageWords + ')少于本地(' + localWords + ')，可能漏字，已继续发布' });
+            }
+            this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords });
 
-          // 发布前校验：页面里实际落下的字数应与本地一致，防止漏字/被编辑器截断
-          const pageWords = await driver.currentWords().catch(() => 0);
-          const localWords = countWords(ch.content);
-          if (pageWords > 0 && localWords > 0 && pageWords < localWords * 0.95) {
-            emit({ type: 'warn', text: '第' + ch.index + '章页面字数(' + pageWords + ')少于本地(' + localWords + ')，可能漏字，已继续发布' });
-          }
-          this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords });
-
-          if (p && p.dryRunPublish) {
-            emit({ type: 'meta', text: '第' + ch.index + '章已填好，试跑模式不点发布' });
-            this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords, status: 'written' });
-            results.push({ index: ch.index, ok: true, mode: 'dry-run' });
+            if (p && p.dryRunPublish) {
+              emit({ type: 'meta', text: '第' + ch.index + '章已填好，试跑模式不点发布' });
+              this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords, status: 'written' });
+              return 'dry-run';
+            }
+            const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            if (!res.ok) throw new Error(res.reason || '发布未确认');
+            return res;
+          }).then((r2) => {
+            if (r2 === 'dry-run') { results.push({ index: ch.index, ok: true, mode: 'dry-run' }); ok = true; doneChars += countWords(ch.content); return; }
             doneChars += countWords(ch.content);
-            break;
-          }
-          const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
-          if (!res.ok) throw new Error(res.reason || '发布未确认');
-
-          doneChars += countWords(ch.content);
-          this.projects.upsertChapter(project.id, {
-            index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: res.mode,
+            this.projects.upsertChapter(project.id, {
+              index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: r2.mode,
+            });
+            emit({ type: 'chapter:done', index: ch.index, title: ch.title, percent: (doneChars / Math.max(1, totalChars)) * 100, mode: r2.mode });
+            if (this.logger) this.logger.ok('publish', '第' + ch.index + '章已发布（' + r2.mode + '）');
+            results.push({ index: ch.index, ok: true, mode: r2.mode });
+            ok = true;
           });
-          emit({ type: 'chapter:done', index: ch.index, title: ch.title, percent: (doneChars / Math.max(1, totalChars)) * 100, mode: res.mode });
-          if (this.logger) this.logger.ok('publish', '第' + ch.index + '章已发布（' + res.mode + '）');
-          results.push({ index: ch.index, ok: true, mode: res.mode });
-          ok = true;
           await sleep(this.settings.get('publish.chapterGapMs', 2600));
         } catch (e) {
+          if (e && e.aborted) { emit({ type: 'warn', text: '已取消' }); return results; }
+          if (e && e.skipped) {
+            // 夜间等策略性原因：整单停下，章节保持待发布，等窗口内再传
+            emit({ type: 'warn', text: e.message });
+            this.projects.upsertChapter(project.id, { index: ch.index, status: 'written' });
+            results.push({ index: ch.index, ok: false, skipped: true, error: e.message });
+            emit({ type: 'done', results: results });
+            return results;
+          }
           if (this.logger) this.logger.error('publish', '第' + ch.index + '章失败：' + e.message);
           const shot = await driver.takeScreenshot(this.shotDir, 'fail-ch' + ch.index + '-a' + attempt);
           const snap = await (driver.dumpPage ? driver.dumpPage(this.shotDir, 'fail-ch' + ch.index + '-a' + attempt) : Promise.resolve(null));
           emit({ type: 'error', index: ch.index, text: e.message, screenshot: shot, dump: snap, attempt: attempt });
-          this.projects.upsertChapter(project.id, { index: ch.index, status: 'failed', error: e.message });
+          this.projects.upsertChapter(project.id, { index: ch.index, status: 'failed', error: e.message, lastErrorAt: Date.now() });
           if (attempt > (pub.retry || 0)) {
             results.push({ index: ch.index, ok: false, error: e.message });
-            if (pub.stopOnError) throw e;
+            if (pub.stopOnError) {
+              emit({ type: 'warn', text: '第' + ch.index + '章仍未成功，按设置停止后续（可在设置里关掉「出错即停」让它继续）' });
+              throw e;
+            }
           } else {
             emit({ type: 'warn', text: '第' + ch.index + '章重试（' + attempt + '/' + (pub.retry || 0) + '）' });
             await sleep(1200 * attempt);
@@ -169,6 +208,72 @@ class Publisher {
         }
       }
     }
+
+    // 3. 失败章节补发：本轮失败的，自动再跑一遍（只补失败，不重发已成功的）
+    const autoRetry = this.settings.get('publish.autoRetryFailed', true) !== false;
+    const retryBudgetMs = Number(this.settings.get('publish.retryBudgetMs', 0)) || 5 * 60 * 1000;
+    const retryStarted = Date.now();
+    // 策略性跳过（夜间审核窗口）不是「失败」，补传只会再被拒一次，直接排除
+    const failedIdx = results
+      .filter(function (r) {
+        if (r.ok !== false) return false;
+        const why = String(r.error || '');
+        if (/夜间|审核工作时间/.test(why)) return false;
+        return true;
+      })
+      .map(function (r) { return r.index; });
+    if (autoRetry && failedIdx.length && !(signal && signal.aborted)) {
+      emit({ type: 'phase', phase: 'retry', text: '补传本轮失败的 ' + failedIdx.length + ' 章…' });
+      for (let k = 0; k < failedIdx.length; k++) {
+        if (signal && signal.aborted) break;
+        if (Date.now() - retryStarted > retryBudgetMs) {
+          emit({ type: 'warn', text: '补传超过 ' + Math.round(retryBudgetMs / 60000) + ' 分钟上限，剩余章节下次再传' });
+          break;
+        }
+        const idx = failedIdx[k];
+        const ch = ordered.filter(function (c) { return Number(c.index) === Number(idx); })[0];
+        if (!ch) continue;
+        // 平台已经有这章就不用再发
+        if (typeof driver.chapterExists === 'function') {
+          const dup = await driver.chapterExists(ch.title || ('第' + ch.index + '章')).catch(function () { return false; });
+          if (dup) {
+            this.projects.upsertChapter(project.id, { index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: 'skip' });
+            const r0 = results.filter(function (r) { return Number(r.index) === Number(idx); })[0];
+            if (r0) { r0.ok = true; r0.mode = 'skip-existing'; }
+            emit({ type: 'meta', text: '第' + ch.index + '章平台上已存在，标记为已发布' });
+            continue;
+          }
+        }
+        try {
+          await withWatchdog('第' + ch.index + '章补传', async () => {
+            await driver.openBook(metaForOpen, {});
+            await driver.ensureChapterEditor(ch.index);
+            const serialState2 = await driver.fillChapterSerial(ch.index);
+            if (serialState2 === 'mismatch' || serialState2 === false) throw new Error('章节序号没写进「' + ch.index + '」');
+            await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));
+            await driver.typeContent(ch.content, (p && Number(p.speed) > 0) ? { speed: Number(p.speed) } : {}, {
+              isAborted: () => (signal && signal.aborted),
+            });
+            await sleep(this.settings.get('typing.afterTypeDelayMs', 1200));
+            const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            if (!res.ok) throw new Error(res.reason || '发布未确认');
+            return res;
+          }).then((r3) => {
+            doneChars += countWords(ch.content);
+            this.projects.upsertChapter(project.id, { index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: r3.mode, error: '' });
+            const r0 = results.filter(function (r) { return Number(r.index) === Number(idx); })[0];
+            if (r0) { r0.ok = true; r0.mode = r3.mode + '+retry'; r0.error = ''; }
+            emit({ type: 'chapter:done', index: ch.index, title: ch.title, percent: (doneChars / Math.max(1, totalChars)) * 100, mode: r3.mode });
+            if (this.logger) this.logger.ok('publish', '第' + ch.index + '章补传成功（' + r3.mode + '）');
+          });
+        } catch (e) {
+          const shot = await driver.takeScreenshot(this.shotDir, 'fail-ch' + ch.index + '-retry');
+          emit({ type: 'error', index: ch.index, text: '补传仍失败：' + e.message, screenshot: shot });
+          this.projects.upsertChapter(project.id, { index: ch.index, status: 'failed', error: e.message, lastErrorAt: Date.now() });
+        }
+      }
+    }
+
     emit({ type: 'done', results: results });
     return results;
   }

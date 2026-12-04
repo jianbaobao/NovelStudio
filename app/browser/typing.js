@@ -65,9 +65,10 @@ async function typeHuman(cdp, text, options, hooks) {
     }
 
     if (ch === '\n') {
+      // 注意：keyDown 里不要带 text:'\r'。带了等于「按键 + 插入换行」，
+      // ProseMirror 自己也会处理 Enter，结果一段变两段（多余空段的元凶）。
       await cdp.send('Input.dispatchKeyEvent', {
         type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
-        text: '\r', unmodifiedText: '\r',
       });
       await sleep(30);
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });

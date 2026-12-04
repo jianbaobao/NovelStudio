@@ -196,8 +196,24 @@ async function runE2E(opts) {
     return res.data;
   }
 
+  // 让看门狗能读到「跑到哪一步」：卡死时不留白
+  global.__nsE2EState = function () {
+    return {
+      phases: phases.map(function (p) { return { name: p.name, ok: p.ok, ms: p.ms, error: p.error || null }; }),
+      running: (phases.running || null),
+      failures: failures.slice(0, 6),
+    };
+  };
   const phase = async (name, fn) => {
     const t = Date.now();
+    phases.running = name;
+    global.__nsE2EState = function () {
+      return {
+        phases: phases.map(function (p) { return { name: p.name, ok: p.ok, ms: p.ms, error: p.error || null }; }),
+        running: name,
+        failures: failures.slice(0, 6),
+      };
+    };
     try {
       const data = await fn();
       phases.push({ name: name, ok: true, ms: Date.now() - t, data: data === undefined ? null : data });

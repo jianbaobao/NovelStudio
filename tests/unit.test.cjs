@@ -2525,6 +2525,88 @@ it('默认开启后台运行（关窗不退出）', function () {
   assert.equal(s.get('ui.minimizeToTray'), true);
 });
 
+suite('publish/publisher.js · 顺序 / 补传 / 空段 / 卡死');
+
+const PUB = req('publish/publisher.js');
+
+function fakeSettings(map) {
+  return { get: function (k, d) { return (map && k in map) ? map[k] : (d === undefined ? (k.split('.')[0] === 'publish' ? { retry: 2, stopOnError: false, autoRetryFailed: true, chapterTimeoutMs: 60000, chapterGapMs: 1 } : {}) : d); } };
+}
+
+it('publish()：乱序传入的章节按序号升序上传', async function () {
+  const seen = [];
+  const projects = { upsertChapter: function () {}, get: function () { return null; } };
+  const settings = { get: function (k, d) { if (k === 'publish') return { retry: 0, stopOnError: false, autoRetryFailed: false, chapterGapMs: 0, chapterTimeoutMs: 60000 }; return 0; } };
+  const pub = new PUB.Publisher({ settings: settings, projects: projects, logger: null, shotDir: '' });
+  const driver = {
+    chapterExists: async function () { return false; },
+    ensureChapterEditor: async function (i) { seen.push(i); },
+    fillChapterSerial: async function () { return true; },
+    fillChapterTitle: async function () { return true; },
+    typeContent: async function () { return { typed: 1 }; },
+    currentWords: async function () { return 1200; },
+    publish: async function () { return { ok: true, mode: 'nav' }; },
+    takeScreenshot: async function () { return null; },
+    dumpPage: async function () { return null; },
+  };
+  const chapters = [
+    { index: 3, title: 'c3', content: '测'.repeat(1200) },
+    { index: 1, title: 'c1', content: '测'.repeat(1200) },
+    { index: 2, title: 'c2', content: '测'.repeat(1200) },
+  ];
+  const res = await pub.run({ project: { id: 'p', meta: {} }, chapters: chapters, driver: driver, onEvent: function () {} });
+  assert.deepEqual(seen, [1, 2, 3], '应按 1,2,3 顺序上传，实际 ' + JSON.stringify(seen));
+  assert.equal(res.filter(function (r) { return r.ok; }).length, 3);
+});
+
+it('publish()：序号没写进去就中止本章，不把内容发到错误的位置', async function () {
+  const settings = { get: function (k, d) { if (k === 'publish') return { retry: 0, stopOnError: false, autoRetryFailed: false, chapterGapMs: 0, chapterTimeoutMs: 60000 }; return 0; } };
+  const pub = new PUB.Publisher({ settings: settings, projects: { upsertChapter: function () {} }, logger: null, shotDir: '' });
+  let typedCalled = false;
+  const driver = {
+    chapterExists: async function () { return false; },
+    ensureChapterEditor: async function () {},
+    fillChapterSerial: async function () { return false; },
+    fillChapterTitle: async function () { return true; },
+    typeContent: async function () { typedCalled = true; return { typed: 1 }; },
+    currentWords: async function () { return 0; },
+    publish: async function () { return { ok: true, mode: 'nav' }; },
+    takeScreenshot: async function () { return null; },
+    dumpPage: async function () { return null; },
+  };
+  const res = await pub.run({ project: { id: 'p', meta: {} }, chapters: [{ index: 1, title: 'c1', content: '测'.repeat(1200) }], driver: driver, onEvent: function () {} });
+  assert.equal(typedCalled, false, '序号失败时不应继续打字');
+  assert.equal(res[0].ok, false);
+  assert.ok(String(res[0].error).indexOf('序号') >= 0);
+});
+
+it('publish()：失败章节会自动补传一次', async function () {
+  let attempts = 0;
+  const settings = { get: function (k, d) { if (k === 'publish') return { retry: 0, stopOnError: false, autoRetryFailed: true, chapterGapMs: 0, chapterTimeoutMs: 60000 }; return 0; } };
+  const pub = new PUB.Publisher({ settings: settings, projects: { upsertChapter: function () {} }, logger: null, shotDir: '' });
+  const driver = {
+    chapterExists: async function () { return false; },
+    openBook: async function () { return true; },
+    ensureChapterEditor: async function () {},
+    fillChapterSerial: async function () { return true; },
+    fillChapterTitle: async function () { return true; },
+    typeContent: async function () { return { typed: 1 }; },
+    currentWords: async function () { return 1200; },
+    publish: async function () { attempts++; if (attempts === 1) return { ok: false, reason: '第一次失败' }; return { ok: true, mode: 'nav' }; },
+    takeScreenshot: async function () { return null; },
+    dumpPage: async function () { return null; },
+  };
+  const res = await pub.run({ project: { id: 'p', meta: {} }, chapters: [{ index: 1, title: 'c1', content: '测'.repeat(1200) }], driver: driver, onEvent: function () {} });
+  assert.ok(attempts >= 2, '应至少尝试两次（首发 + 补传），实际 ' + attempts);
+  assert.equal(res[0].ok, true, '补传后应记为成功');
+});
+
+it('typeHuman 源码：Enter 不带 text，避免一段变两段', function () {
+  const src = fs.readFileSync(path.join(APP_DIR, 'browser/typing.js'), 'utf8');
+  const enterBlock = src.slice(src.indexOf("if (ch === '\\n')"), src.indexOf("if (ch === '\\n')") + 420);
+  assert.ok(enterBlock.indexOf("text: '\\r'") < 0, 'Enter 的 keyDown 不应再带 text:\\r');
+});
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

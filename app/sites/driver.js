@@ -58,8 +58,9 @@ class SiteDriver {
     const start = Date.now();
     while (Date.now() - start < (timeoutMs || 600000)) {
       if (isAborted && isAborted()) return false;
-      const login = await this.isLoginPage().catch(() => true);
-      if (!login) return true;
+      // 读不到页面（CDP 抖动）时不要当成「需要登录」，否则会白等；只有明确是登录页才继续等
+      const probe = await this.isLoginPage().then(function (v) { return { ok: true, login: v }; }).catch(function () { return { ok: false }; });
+      if (probe.ok && !probe.login) return true;
       await sleep(1000);
     }
     return false;
@@ -72,9 +73,17 @@ class SiteDriver {
     this.emit({ type: 'nav', text: '打开工作台 ' + url });
     await this.go(url);
     if (await this.isLoginPage()) {
-      this.emit({ type: 'need-login', text: '检测到登录页：请在右侧浏览器中完成登录，程序会自动继续（最长等待 10 分钟）' });
-      const ok = await this.waitForWorkbench(opts.loginTimeoutMs || 600000, opts.isAborted);
-      if (!ok) throw new Error('等待登录超时，请先在浏览器中登录作者后台');
+      const waitMs = opts.loginTimeoutMs || 180000;
+      this.emit({
+        type: 'need-login',
+        text: '检测到登录页：请在右侧浏览器里扫码/密码登录，程序会自动继续（最长等待 ' + Math.round(waitMs / 60000) + ' 分钟）',
+      });
+      // 静默等待会被当成「卡住」：每 15 秒报一次进度
+      const waitTimer = setInterval(() => {
+        this.emit({ type: 'meta', text: '仍在等待登录…（登录成功后会自动继续）' });
+      }, 15000);
+      const ok = await this.waitForWorkbench(waitMs, opts.isAborted).finally(function () { clearInterval(waitTimer); });
+      if (!ok) throw new Error('等待登录超时（' + Math.round(waitMs / 60000) + ' 分钟），请先在右侧浏览器登录作者后台，再点开始');
       this.emit({ type: 'login-ok', text: '已检测到登录状态，继续执行' });
       if (this.cfg.workbenchPath) { await this.go(url); }
     }
@@ -1243,7 +1252,8 @@ class SiteDriver {
         'return true;})()').catch(function () { return false; });
     }.bind(this);
 
-    if (!(await focusSerial())) { this.emit({ type: 'warn', text: '章节序号：没找到序号输入框' }); return false; }
+    // 有些站点（仿真站/七猫部分模板）根本没有「章节序号」输入框，这不算错误
+    if (!(await focusSerial())) { this.emit({ type: 'meta', text: '章节序号：页面没有该字段，跳过' }); return 'nofield'; }
     await sleep(150);
     await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
     await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
@@ -1266,7 +1276,8 @@ class SiteDriver {
     }
     const ok = now.indexOf(n) >= 0;
     this.emit({ type: ok ? 'meta' : 'warn', text: '章节序号：' + (now || '（空）') });
-    return ok;
+    // 返回三态：'ok' 写对了 / 'mismatch' 有字段但没写进去 / 'nofield' 没有该字段
+    return ok ? 'ok' : 'mismatch';
   }
 
   async fillChapterTitle(rawTitle) {
@@ -1401,17 +1412,18 @@ class SiteDriver {
     await sleep(200);
 
     const chunks = [];
-    const paras = String(text).split(/\n+/);
-    for (const p of paras) {
-      const s = p.trim();
-      if (!s) continue;
+    const paras = String(text).split(/\n+/).map(function (p) { return p.trim(); }).filter(Boolean);
+    for (let pi = 0; pi < paras.length; pi++) {
+      const s = paras[pi];
       // 按 400 字切块，超长段落再细分
       for (let i = 0; i < s.length; i += 400) chunks.push(s.slice(i, i + 400));
-      chunks.push('\n');
+      // 最后一段后面不再补回车，否则末尾会多出一个空段
+      if (pi < paras.length - 1) chunks.push('\n');
     }
     for (const c of chunks) {
       if (c === '\n') {
-        await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+        // 不带 text:'\r'，避免 ProseMirror 一次 Enter 变两段
+        await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
         await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
         await sleep(40);
         continue;
@@ -1511,8 +1523,11 @@ class SiteDriver {
     opts = opts || {};
     // 番茄审核工作时间 7:00-24:00。夜间提交会卡在「审核中」，且无法修改/删除章节。
     // 除非显式 forceNight，否则拦下，避免把作者的书搞成僵尸章节。
+    // 只对真实番茄生效：仿真站/沙盒没有审核流程，夜间也要能跑。
+    const isRealFanqie = this.site === 'fanqie' ||
+      /fanqienovel\.com/i.test(String(this.cfg && this.cfg.baseUrl || ''));
     const hour = new Date().getHours();
-    if (hour < 7 && !opts.forceNight) {
+    if (isRealFanqie && hour < 7 && !opts.forceNight) {
       const msg = '现在是 ' + hour + ' 点，番茄审核工作时间为 7:00-24:00；此时发布会卡在「审核中」且无法删除，已自动跳过（置 forceNight 可强行发布）';
       this.emit({ type: 'warn', text: msg });
       return { ok: false, skipped: true, reason: msg };
@@ -1670,15 +1685,30 @@ class SiteDriver {
         this.emit({ type: nowChecked ? 'meta' : 'warn', text: '发布设置：是否使用AI → 「是」' + (nowChecked ? '已选中' : '未选中！') });
         await sleep(800);
       }
-      // 3.2 立即发布（有就选）
-      if (await clickReal(null, '立即发布')) { this.emit({ type: 'meta', text: '发布设置：选择「立即发布」' }); await sleep(900); }
+      // DOM 兜底点击：仿真站/普通 HTML 页面用原生 click 最稳（真实站点仍以指针事件为主）
+      const clickDom = async function (label) {
+        return await this.cdp.eval('(function(label){' +
+          'var ns=document.querySelectorAll("button,a,span,div[role=button],div");' +
+          'var best=null, area=1e9;' +
+          'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+          'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(t!==label) continue;' +
+          'var r=e.getBoundingClientRect(); if(r.width<4||r.height<4) continue;' +
+          'var a=r.width*r.height; if(a<area){area=a;best=e;}}' +
+          'if(!best) return false; try{best.click();}catch(e){return false;} return true;})(' +
+          JSON.stringify(label) + ')').catch(function () { return false; });
+      }.bind(this);
+
+      // 3.2 立即发布（有就选）：先真实点击，选不中再 DOM 点击
+      if (await clickReal(null, '立即发布')) { this.emit({ type: 'meta', text: '发布设置：选择「立即发布」' }); await sleep(600); }
+      else if (await clickDom('立即发布')) { this.emit({ type: 'meta', text: '发布设置：选择「立即发布」（DOM）' }); await sleep(600); }
 
       // 3.3 确认提交：arco-modal 的按钮用完整指针事件序列最可靠（坐标点击在弹层里常落空）
       const clickSubmit = async function () {
         return await this.cdp.eval('(function(){' +
           'var bs=document.querySelectorAll("button");' +
           'for(var i=0;i<bs.length;i++){var b=bs[i];' +
-          'if((b.textContent||"").replace(/\\s+/g," ").trim()!=="确认提交") continue;' +
+          'var bt=(b.textContent||"").replace(/\\s+/g," ").trim();' +
+          'if(bt!=="确认提交"&&bt!=="确定"&&bt!=="立即发布"&&bt!=="提交") continue;' +
           'if(b.disabled) continue;' +
           'var r=b.getBoundingClientRect(); if(r.width<10) continue;' +
           'var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
@@ -1692,9 +1722,21 @@ class SiteDriver {
       }.bind(this);
 
       for (let k = 0; k < 3; k++) {
-        const okClick = await clickSubmit();
-        if (!okClick || !okClick.ok) break;
-        this.emit({ type: 'meta', text: '发布设置：点击「确认提交」@' + okClick.x + ',' + okClick.y });
+        // 不同站点/版本的最终按钮文案不同：确认提交 / 确定 / 发布 / 提交
+        let okClick = await clickSubmit();
+        if (!okClick || !okClick.ok) {
+          // 回退：点「确定」「发布」「提交」其中一个
+          let hitBtn = '';
+          const labels = ['确定', '发布', '提交', '确认'];
+          for (let bi = 0; bi < labels.length && !hitBtn; bi++) {
+            if (await clickReal(null, labels[bi])) hitBtn = labels[bi];
+            else if (await clickDom(labels[bi])) hitBtn = labels[bi];
+          }
+          if (!hitBtn) break;
+          this.emit({ type: 'meta', text: '发布设置：点击「' + hitBtn + '」' });
+          okClick = { ok: true, x: 0, y: 0 };
+        }
+        if (okClick.x) this.emit({ type: 'meta', text: '发布设置：点击「确认提交」@' + okClick.x + ',' + okClick.y });
         // 追加：走 webContents 的真实输入通道（CDP 合成事件被站点判定为不可信时，这条更接近真人）
         try {
           const wc3 = this.cdp.wc;
