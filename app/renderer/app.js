@@ -1757,3 +1757,23 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
   });
 })();
 
+
+/* ================== 后台运行开关 ================== */
+(function initBackground() {
+  const el = document.getElementById('bgRun');
+  if (!el) return;
+  (async function () {
+    try {
+      const st = await invoke('app:background', {});
+      el.checked = !!(st && st.enabled);
+    } catch (e) {}
+  })();
+  el.onchange = async function () {
+    try {
+      const st = await invoke('app:background', { enabled: !!el.checked });
+      toast(el.checked ? '已开启后台运行：点 × 会隐藏到托盘，任务继续' : '已关闭后台运行：点 × 将直接退出', 'ok');
+      el.checked = !!(st && st.enabled);
+    } catch (e) { toast('设置失败：' + e.message, 'err'); }
+  };
+})();
+

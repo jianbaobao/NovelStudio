@@ -122,6 +122,9 @@ const DEFAULTS = {
     lastView: 'studio',
     onboarded: false,
     windowBounds: null,
+    // 后台运行：点 × 只隐藏到托盘，任务继续跑（托盘菜单/Ctrl+Q 才真正退出）
+    background: true,
+    minimizeToTray: true,
   },
   db: {
     autoIndex: true,

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -42,6 +42,54 @@ let mainWindow = null;
 let dbWindow = null;
 let browser = null;
 let mockHost = null;
+let tray = null;
+let trayTip = '墨引 · AI 小说工坊';
+let isQuitting = false;
+
+function backgroundEnabled() {
+  try { return ctx && ctx.settings.get('ui.background', true) !== false; } catch (e) { return true; }
+}
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) { createMainWindow(); return; }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+function updateTrayTip(text) {
+  trayTip = text || trayTip;
+  if (tray) { try { tray.setToolTip(trayTip); } catch (e) {} }
+}
+/** 创建托盘：关窗后程序仍在这里，双击/菜单可唤回 */
+function ensureTray() {
+  if (tray) return tray;
+  try {
+    let icon = nativeImage.createFromPath(path.join(RENDERER, 'icon.png'));
+    if (icon.isEmpty()) icon = nativeImage.createEmpty();
+    else icon = icon.resize({ width: 16, height: 16 });
+    tray = new Tray(icon);
+    tray.setToolTip(trayTip);
+    const rebuild = () => {
+      if (!tray) return;
+      const menu = Menu.buildFromTemplate([
+        { label: '显示主窗口', click: () => showMainWindow() },
+        { label: '隐藏窗口（继续后台运行）', click: () => { try { mainWindow && mainWindow.hide(); } catch (e) {} } },
+        { type: 'separator' },
+        { label: trayTip, enabled: false },
+        { type: 'separator' },
+        { label: '退出墨引', click: () => { isQuitting = true; app.quit(); } },
+      ]);
+      tray.setContextMenu(menu);
+    };
+    rebuild();
+    tray.on('double-click', () => showMainWindow());
+    tray.on('click', () => showMainWindow());
+    global.__rebuildTray = rebuild;
+    return tray;
+  } catch (e) {
+    try { ctx && ctx.logger && ctx.logger.warn && ctx.logger.warn('托盘创建失败：' + e.message); } catch (e2) {}
+    return null;
+  }
+}
 let ctx = null;
 
 function dataDir() {
@@ -101,7 +149,17 @@ function bootstrap() {
       }, 120);
     }
   };
-  runner.on('update', pushJob);
+  runner.on('update', (j) => {
+    pushJob(j);
+    // 托盘提示同步任务状态：后台时也能看到跑到哪一步
+    try {
+      if (j && j.status === 'running') updateTrayTip('墨引 · 运行中：' + (j.stage || '处理中'));
+      else if (j && j.status === 'done') updateTrayTip('墨引 · 已完成：' + (j.result && j.result.title ? j.result.title : '任务结束'));
+      else if (j && j.status === 'failed') updateTrayTip('墨引 · 任务失败');
+      else if (j && j.status === 'cancelled') updateTrayTip('墨引 · 已停止');
+      if (global.__rebuildTray) global.__rebuildTray();
+    } catch (e) {}
+  });
   runner.on('job:event', (e) => send('job:event', e));
   deps.runner = runner;
   mockHost = new MockHost(logger);
@@ -191,6 +249,24 @@ function createMainWindow() {
   };
   mainWindow.on('resize', () => { persist(); });
   mainWindow.on('move', () => { persist(); });
+  // 后台运行：点×只是隐藏到托盘，任务继续跑；真正退出走托盘菜单或 Ctrl+Q
+  mainWindow.on('close', (e) => {
+    const noTray = !!process.env.NS_E2E || !!process.env.NS_E2E_PICKER || process.env.NS_NO_TRAY === '1';
+    if (isQuitting || !backgroundEnabled() || noTray) return;
+    e.preventDefault();
+    persist();
+    try { mainWindow.hide(); } catch (err) {}
+    ensureTray();
+    try {
+      if (tray && !global.__bgHintShown) {
+        global.__bgHintShown = true;
+        tray.displayBalloon && tray.displayBalloon({
+          title: '墨引仍在后台运行',
+          content: '窗口已隐藏，任务继续进行。双击托盘图标可恢复窗口。',
+        });
+      }
+    } catch (err) {}
+  });
   mainWindow.on('closed', () => { mainWindow = null; });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -371,6 +447,16 @@ function registerIpc() {
     const words = (payload && payload.keywords) || ['墨引自检', '未命名草稿', '测试'];
     const res = await drv.cleanDrafts(words);
     return res;
+  });
+
+  // 后台运行开关
+  handle('app:background', async (payload) => {
+    if (payload && typeof payload.enabled === 'boolean') {
+      ctx.settings.patch({ ui: { background: payload.enabled } });
+      if (payload.enabled) { ensureTray(); }
+      else if (tray) { try { tray.destroy(); } catch (e) {} tray = null; }
+    }
+    return { enabled: backgroundEnabled(), hasTray: !!tray };
   });
 
   // 语音指令解析（解析逻辑在 util/voicecmd.js，纯函数，可单测）
@@ -679,7 +765,7 @@ function registerIpc() {
 
   handle('app:dataDir', () => ctx.dir);
   handle('app:openDataDir', () => { shell.openPath(ctx.dir); return tinytrue; });
-  handle('app:quit', () => { setTimeout(() => app.quit(), 400); return true; });
+  handle('app:quit', () => { isQuitting = true; setTimeout(() => app.quit(), 400); return true; });
 }
 
 function tinytrue(){ return true; }
@@ -698,11 +784,57 @@ if (process.env.NS_ENABLE_GPU !== '1') {
   app.commandLine.appendSwitch('disable-gpu-sandbox');
 }
 
+// 单实例锁：后台运行时不希望开第二个进程抢浏览器/数据库
+const gotLock = (function () {
+  try { return app.requestSingleInstanceLock(); } catch (e) { return true; }
+})();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => { try { showMainWindow(); } catch (e) {} });
+}
+
 app.whenReady().then(async () => {
   nativeTheme.themeSource = 'dark';
   bootstrap();
   registerIpc();
   createMainWindow();
+  if (backgroundEnabled() && !process.env.NS_E2E && !process.env.NS_E2E_PICKER && process.env.NS_NO_TRAY !== '1') {
+    ensureTray();
+  }
+  // 后台运行自检：关窗后进程应仍在、托盘应存在
+  if (process.env.NS_BG_PROBE === '1') {
+    (async () => {
+      const rep = { at: Date.now(), steps: [] };
+      const dirB = path.join(ctx.dir, 'probe');
+      try { fs.mkdirSync(dirB, { recursive: true }); } catch (e) {}
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        rep.before = { windows: BrowserWindow.getAllWindows().length, hasTray: !!tray, bg: backgroundEnabled() };
+        await wait(1500);
+        try { mainWindow.close(); } catch (e) { rep.closeErr = e.message; }
+        await wait(2500);
+        rep.afterClose = {
+          windows: BrowserWindow.getAllWindows().length,
+          visible: !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+          destroyed: !!(mainWindow && mainWindow.isDestroyed()),
+          hasTray: !!tray,
+          alive: true,
+        };
+        try { showMainWindow(); } catch (e) { rep.showErr = e.message; }
+        await wait(1500);
+        rep.afterShow = {
+          windows: BrowserWindow.getAllWindows().length,
+          visible: !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+        };
+      } catch (e) { rep.error = e.message; }
+      try { fs.writeFileSync(path.join(dirB, 'bg-probe.json'), JSON.stringify(rep, null, 2)); } catch (e) {}
+      console.log('BG_PROBE ' + path.join(dirB, 'bg-probe.json'));
+      setTimeout(() => { isQuitting = true; app.exit(0); }, 500);
+    })();
+    return;
+  }
+
   // 一次性页面分析（走 e2e 已验证的启动路径，避免自定义 CLI 开关被 Chromium 吞掉）
   // 用法：NS_ANALYZE_URL=https://... electron . --e2e-picker
   if (process.env.NS_ANALYZE_URL) {
@@ -1434,5 +1566,10 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
 });
 
-app.on('window-all-closed', () => { if (!isMac) app.quit(); });
+app.on('window-all-closed', () => {
+  // 后台运行时不要退出（托盘还在）；E2E 与显式退出时正常结束
+  const noTray = !!process.env.NS_E2E || !!process.env.NS_E2E_PICKER || process.env.NS_NO_TRAY === '1';
+  if (noTray || !backgroundEnabled()) { if (!isMac) app.quit(); }
+});
+app.on('before-quit', () => { isQuitting = true; });
 app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (mockHost) mockHost.stop(); } catch (e) {} });

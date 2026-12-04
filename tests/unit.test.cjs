@@ -2514,6 +2514,17 @@ it('parseCommand()：听不懂时给 unknown 且不误判', function () {
   assert.equal(VOICE.parseCommand('').intent, 'none');
 });
 
+suite('store/settings.js · 后台运行默认值');
+
+it('默认开启后台运行（关窗不退出）', function () {
+  const os2 = require('os'); const fsn = require('fs'); const pathn = require('path');
+  const tmp = fsn.mkdtempSync(pathn.join(os2.tmpdir(), 'ns-set-'));
+  const { Settings } = req('store/settings.js');
+  const s = new Settings(tmp);
+  assert.equal(s.get('ui.background'), true, 'ui.background 默认应为 true');
+  assert.equal(s.get('ui.minimizeToTray'), true);
+});
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');

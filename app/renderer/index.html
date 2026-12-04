@@ -368,6 +368,14 @@
             </div>
           </div>
           <div class="card">
+            <div class="card-head"><h2>后台运行</h2><span class="hint">点 × 只隐藏到托盘，自动写章/上传继续跑；托盘图标可唤回或退出</span></div>
+            <label style="display:flex;gap:10px;align-items:center;cursor:pointer">
+              <input type="checkbox" id="bgRun">
+              <span>关闭窗口后继续在后台运行（推荐）</span>
+            </label>
+            <div class="hint" style="margin-top:8px">关闭后：点 × 就直接退出程序。开启时用托盘菜单「退出墨引」或 Ctrl+Q 才能真正退出。</div>
+          </div>
+          <div class="card">
             <div class="card-head"><h2>环境自检</h2><span class="hint">发布前跑一次：数据目录 / AI 配置 / 训练库 / 浏览器 / OCR</span></div>
             <div class="row-actions" style="margin-bottom:10px"><button class="btn ghost small" id="btnDiag">运行自检</button>
               <button class="btn ghost small" id="btnCleanDrafts">清理测试草稿</button></div>

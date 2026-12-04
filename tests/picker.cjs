@@ -257,6 +257,17 @@ async function runPicker(opts) {
     check('studio:voice-exec', pf === 'fanqie', { platform: pf });
   } catch (e) { check('studio:voice-bar', false, e.message); }
 
+  // 4.4a002) 后台运行开关
+  try {
+    await js("(function(){ var b=document.querySelector('[data-view=settings]'); if(b) b.click(); return true; })()");
+    await sleep(300);
+    const has = await js("!!document.getElementById('bgRun')");
+    check('settings:background-toggle', !!has, { has: !!has });
+    const st = await js("window.api.invoke('app:background', {})");
+    const data = (st && st.data) ? st.data : st;
+    check('settings:background-default', !!(data && data.enabled === true), data);
+  } catch (e) { check('settings:background-toggle', false, e.message); }
+
   // 4.4b000) 发布试跑开关存在
   try {
     const has = await js("!!document.getElementById('dryRunPublish')");
