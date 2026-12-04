@@ -723,6 +723,32 @@ app.whenReady().then(async () => {
       const out = { at: Date.now(), dataDir: ctx.dir, steps: [] };
       const dir = probeDir0;
       try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
+      // === 独立清理模式：只清测试草稿，绝不碰正式章节 ===
+      if (process.env.NS_CLEAN_ONLY === '1') {
+        const rep = { at: Date.now(), steps: [] };
+        const dirC = probeDir0;
+        try { fs.mkdirSync(dirC, { recursive: true }); } catch (e) {}
+        try {
+          const listC = ctx.projects.list() || [];
+          const pidC = process.env.NS_PROBE_PROJECT || (listC[0] && listC[0].id);
+          const projC = pidC ? ctx.projects.get(pidC) : null;
+          const titleC = (projC && projC.meta && projC.meta.title) || '';
+          rep.project = pidC; rep.title = titleC;
+          const drvC = await getDriver(pidC, 'fanqie', function (e) { if (rep.steps.length < 200) rep.steps.push({ e: e.text, ms: Date.now() - rep.at }); });
+          rep.steps.push({ step: 'workbench', url: drvC.cdp.wc.getURL() });
+          await drvC.openBook({ title: titleC }, {});
+          rep.steps.push({ step: 'openBook', url: drvC.cdp.wc.getURL() });
+          rep.clean = await drvC.cleanDrafts(['墨引自检','未命名草稿']).catch(function (e) { return { ok: false, why: e.message }; });
+          rep.finalText = String(await drvC.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 900);
+          rep.shot = await drvC.takeScreenshot(dirC, 'clean-final');
+        } catch (e) { rep.error = e.message; }
+        try { fs.writeFileSync(path.join(probeDir0, 'clean-report.json'), JSON.stringify(rep, null, 2)); } catch (e) {}
+        probeDone = true;
+        console.log('CLEAN_REPORT ' + path.join(probeDir0, 'clean-report.json'));
+        setTimeout(function () { app.exit(0); }, 400);
+        return;
+      }
+
       const t0 = Date.now();
       const flush = function () {
         try { fs.writeFileSync(path.join(probeDir0, 'real-probe.json'), JSON.stringify(out, null, 2)); } catch (e) {}
@@ -820,8 +846,30 @@ app.whenReady().then(async () => {
             'return o;})()').catch(function () { return null; });
 
           // 打开草稿箱里的草稿，看看编辑器里有没有「删除」
-          // 诊断删除确认弹层
+          // 诊断删除确认弹层（简化版，直接抓弹层 HTML）
           if (process.env.NS_PROBE_DELDIAG === '1') {
+            out.dd1 = await drv.cdp.eval('(function(){' +
+              'var ns=document.querySelectorAll("div,span,a,button");' +
+              'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return "ok";}}return "no-tab";})()')
+              .catch(function (e) { return 'ERR1:' + e.message; });
+            await new Promise(function (r) { setTimeout(r, 4000); });
+            out.dd2 = await drv.cdp.eval('(function(){return document.querySelectorAll("tr").length + "|" + (document.body.innerText.indexOf("墨引自检")>=0);})()')
+              .catch(function (e) { return 'ERR2:' + e.message; });
+            out.dd3 = await drv.cdp.eval('(function(){var trs=document.querySelectorAll("tr");' +
+              'for(var i=0;i<trs.length;i++){if((trs[i].textContent||"").indexOf("墨引自检")<0) continue;' +
+              'var d=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+              'if(!d) return "no-icon|" + trs[i].innerHTML.slice(-300);' +
+              'd.click(); return "clicked";} return "no-row";})()')
+              .catch(function (e) { return 'ERR3:' + e.message; });
+            await new Promise(function (r) { setTimeout(r, 2500); });
+            out.dd4 = await drv.cdp.eval('(function(){var ms=document.querySelectorAll("[class*=modal],[class*=dialog],[class*=confirm],[class*=popconfirm],[class*=popover]");' +
+              'var o=[];for(var i=0;i<ms.length;i++){var m=ms[i];var r=m.getBoundingClientRect();' +
+              'if(r.width<50) continue; o.push({cls:String(m.className).slice(0,50), html:m.innerHTML.slice(0,500)});} return o;})()')
+              .catch(function (e) { return 'ERR4:' + e.message; });
+            out.ddShot = await drv.takeScreenshot(dir, 'dd');
+          }
+          if (false) {
             await drv.cdp.eval('(function(){var ns=document.querySelectorAll("div,span,a,button");' +
               'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
               'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return true;}}return false;})()').catch(function () { return false; });

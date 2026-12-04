@@ -943,69 +943,172 @@ class SiteDriver {
 
   /**
    * 清理「草稿箱」里的测试草稿（只删关键词命中的，绝不碰正式章节）。
-   * 番茄：章节管理 → 草稿箱 → 行尾 .tomato-delete 图标 → 弹层点「删除/确定」。
+   * 番茄：章节管理 → 草稿箱 → 行尾 .tomato-delete → arco-modal「确定删除该草稿内容？」→ 删除
+   * 注意：弹层按钮是 <span> 且常渲染在视口上方（y 为负），必须滚动 + 真实鼠标点击。
    */
   async cleanDrafts(keywords) {
     const words = (keywords && keywords.length) ? keywords : ['墨引自检', '未命名草稿'];
-    const human = require('../browser/human.js');
-    const wc = this.cdp.wc;
+    const sleepMs = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    const self = this;
 
-    // 1) 先进章节管理（如果不在）
-    const href0 = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
-    if (!/chapter-manage/.test(href0)) {
+    const countDrafts = async function () {
+      const t = String(await self.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; }));
+      if (t.indexOf('暂无草稿') >= 0) return 0;
+      const i = t.indexOf('共');
+      if (i < 0) return -1;
+      const j = t.indexOf('篇草稿', i);
+      if (j < 0) return -1;
+      const n = parseInt(t.slice(i + 1, j).replace(/[^0-9]/g, ''), 10);
+      return isNaN(n) ? -1 : n;
+    };
+    // 关掉所有残留的确认弹层
+    const closeModals = async function () {
+      for (let k = 0; k < 25; k++) {
+        const ok = await self.cdp.eval('(function(){' +
+          'var s=document.querySelectorAll("span"); var c=null;' +
+          'for(var i=0;i<s.length;i++){var e=s[i]; if(e.children.length) continue;' +
+          'if((e.textContent||"").trim()!=="取消") continue;' +
+          'var p=e,g=0,hit=false; while(p&&g<12){ if((p.textContent||"").indexOf("不可恢复")>=0){hit=true;break;} p=p.parentElement; g++; }' +
+          'if(hit) c=e;}' +
+          'if(!c) return false; c.click(); return true;})()').catch(function () { return false; });
+        if (!ok) break;
+        await sleepMs(400);
+      }
+      await sleepMs(500);
+    };
+
+    // 1) 进章节管理
+    let href = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+    if (!/chapter-manage/.test(href)) {
       const ok0 = await this.openBook(this.lastMeta || {}, {}).catch(function () { return false; });
       if (!ok0) return { ok: false, deleted: [], why: '没能进入作品章节页' };
-      await sleep(1500);
+      await sleepMs(2000);
     }
-    // 2) 切到「草稿箱」
-    const opened = await this.cdp.eval('(function(){' +
-      'var ns=document.querySelectorAll("div,span,a,button");' +
+    // 2) 切草稿箱
+    await this.cdp.eval('(function(){var ns=document.querySelectorAll("div,span,a,button");' +
       'for(var i=0;i<ns.length;i++){var t=(ns[i].textContent||"").replace(/\\s+/g," ").trim();' +
       'if(t==="草稿箱"&&ns[i].children.length<=1){ns[i].click();return true;}}return false;})()').catch(function () { return false; });
-    if (!opened) return { ok: false, deleted: [], why: '没找到「草稿箱」入口' };
-    await sleep(2500);
+    // 等表格真的渲染出数据行（不能只看文字「共N篇草稿」）
+    for (let w = 0; w < 25; w++) {
+      await sleepMs(1000);
+      const st = await this.cdp.eval('(function(){var t=document.body?document.body.innerText:"";' +
+        'var m=t.match(/共(\\d+)篇草稿/); var n=m?parseInt(m[1].replace(/[^0-9]/g,""),10):-1;' +
+        'if(t.indexOf("暂无草稿")>=0) n=0;' +
+        'return {n:n, rows:document.querySelectorAll("tr").length};})()').catch(function () { return null; });
+      if (st && (st.n === 0 || (st.n > 0 && st.rows >= 2))) break;
+    }
 
     const deleted = [];
-    for (let round = 0; round < 15; round++) {
-      // 3) 定位一行命中的草稿 → 真实鼠标点删除图标
-      const row = await this.cdp.eval('(function(words){' +
+    let lastCount = await countDrafts();
+    for (let round = 0; round < 10; round++) {
+      await closeModals();
+      const before = await countDrafts();
+      if (before === 0) break;
+
+      // 点该行删除图标
+      // 先 hover 该行（番茄的删除图标 hover 才出现），再点图标
+      const hit = await this.cdp.eval('(function(words){' +
+        'var trs=document.querySelectorAll("tr");' +
+        'for(var i=0;i<trs.length;i++){var tr=trs[i];' +
+        'var t=(tr.textContent||"").replace(/\\s+/g," ").trim();' +
+        'var hit=false; for(var k=0;k<words.length;k++){ if(t.indexOf(words[k])>=0){hit=true;break;} }' +
+        'if(!hit) continue;' +
+        '["mouseover","mouseenter","mousemove"].forEach(function(tp){tr.dispatchEvent(new MouseEvent(tp,{bubbles:true}));});' +
+        'var d=tr.querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+        'if(!d) return {err:"NOICON",t:t.slice(0,25)};' +
+        'try{d.scrollIntoView({block:"center",behavior:"instant"});}catch(e){}' +
+        'var r=d.getBoundingClientRect();' +
+        'return {ok:true,t:t.slice(0,25),x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),w:Math.round(r.width)};} return {err:"NOROW"};})(' + JSON.stringify(words) + ')').catch(function () { return { err: 'EX' }; });
+      this.emit({ type: 'meta', text: '定位草稿行：' + JSON.stringify(hit) });
+      if (!hit || hit.err) break;
+      // 图标用 DOM click（arco 表格里实测可用）；实在不行再补真实鼠标
+      const opened = await this.cdp.eval('(function(words){' +
         'var trs=document.querySelectorAll("tr");' +
         'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
         'var hit=false; for(var k=0;k<words.length;k++){ if(t.indexOf(words[k])>=0){hit=true;break;} }' +
         'if(!hit) continue;' +
-        'var del=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
-        'if(!del) continue;' +
-        'var r=del.getBoundingClientRect(); if(r.width<6) continue;' +
-        'return {name:t.slice(0,30), x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};}' +
-        'return null;})(' + JSON.stringify(words) + ')').catch(function () { return null; });
-      if (!row) break;
+        'var d=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+        'if(!d) return false; d.click(); return true;} return false;})(' + JSON.stringify(words) + ')').catch(function () { return false; });
+      if (!opened && hit.x >= 0) { await this.cdp.click(hit.x, hit.y); }
+      await sleepMs(2400);
 
-      await human.humanClick(wc, row.x, row.y);
-      await sleep(1200);
-
-      // 4) 弹层里逐个点确认按钮（番茄有时是多步确认）
-      let confirmed = '';
-      for (let k = 0; k < 2; k++) {
-        const hit = await this.cdp.eval('(function(){' +
-          'var ns=document.querySelectorAll("button,span,div[role=button],a");' +
-          'for(var i=0;i<ns.length;i++){var e=ns[i];' +
-          'var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
-          'if(t!=="删除"&&t!=="确定"&&t!=="确认"&&t!=="确定删除"&&t!=="继续删除") continue;' +
-          'if(e.closest("tr")&&t==="删除") continue;' +
-          'var r=e.getBoundingClientRect(); if(r.width<16||r.height<10) continue;' +
-          'if(r.top<0||r.left<0) continue;' +
-          'e.click(); return t;} return "";})()').catch(function () { return ''; });
-        if (!hit) break;
-        confirmed += hit;
-        await sleep(1400);
+      // 确认：找到弹层里的「删除」span，滚进视口后用真实鼠标点
+      // 弹层常被页面滚动推到屏幕外（y 为负）：先把页面与弹层容器都滚回可见区
+      await this.cdp.eval('(function(){' +
+        'try{window.scrollTo(0,0);}catch(e){}' +
+        'var ms=document.querySelectorAll("[class*=modal],[class*=dialog],[class*=confirm]");' +
+        'for(var i=0;i<ms.length;i++){ var m=ms[i];' +
+        '  if((m.textContent||"").indexOf("不可恢复")<0) continue;' +
+        '  try{m.scrollIntoView({block:"center",behavior:"instant"});}catch(e){}' +
+        '  var p=m.parentElement,g=0;' +
+        '  while(p&&g<8){ var st=getComputedStyle(p);' +
+        '    if((st.overflowY==="auto"||st.overflowY==="scroll")&&p.scrollHeight>p.clientHeight+5){ p.scrollTop=p.scrollHeight; }' +
+        '    p=p.parentElement;g++; }' +
+        '}' +
+        'return true;})()').catch(function () { return false; });
+      await sleepMs(600);
+      // 只取「视口内可见」的删除按钮（页面里常有多个残留弹层，负坐标的是不可见的）
+      const pos = await this.cdp.eval('(function(){' +
+        'var vw=window.innerWidth||1200, vh=window.innerHeight||800;' +
+        'var s=document.querySelectorAll("span"); var best=null;' +
+        'for(var i=0;i<s.length;i++){var e=s[i]; if(e.children.length) continue;' +
+        'if((e.textContent||"").trim()!=="删除") continue;' +
+        'var p=e,g=0,ok=false; while(p&&g<14){ if((p.textContent||"").indexOf("不可恢复")>=0){ok=true;break;} p=p.parentElement; g++; }' +
+        'if(!ok) continue;' +
+        'var r=e.getBoundingClientRect();' +
+        'if(r.width<6) continue;' +
+        'var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
+        'if(cx>=0&&cy>=0&&cx<=vw&&cy<=vh){ var vis=getComputedStyle(e).visibility; if(vis!=="hidden") best={x:Math.round(cx),y:Math.round(cy),w:Math.round(r.width)}; }}' +
+        'return best;})()').catch(function () { return null; });
+      if (!pos) { await closeModals(); await sleepMs(800); continue; }
+      if (pos.x >= 0 && pos.y >= 0 && pos.w > 0) {
+        await this.cdp.click(pos.x, pos.y);
+      } else if (!pos) {
+        // 视口内没有可点的「删除」：先关掉一堆残留弹层，再重来
+        await closeModals();
+        await sleepMs(600);
+        await this.cdp.eval('(function(words){var trs=document.querySelectorAll("tr");' +
+          'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
+          'var hit=false; for(var k=0;k<words.length;k++){ if(t.indexOf(words[k])>=0){hit=true;break;} }' +
+          'if(!hit) continue; var d=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+          'if(d){d.click();} return true;}return false;})(' + JSON.stringify(words) + ')').catch(function () { return false; });
+        await sleepMs(2200);
+        const pos2 = await this.cdp.eval('(function(){' +
+          'var vw=window.innerWidth||1200, vh=window.innerHeight||800;' +
+          'var s=document.querySelectorAll("span");' +
+          'for(var i=s.length-1;i>=0;i--){var e=s[i]; if(e.children.length) continue;' +
+          'if((e.textContent||"").trim()!=="删除") continue;' +
+          'var p=e,g=0,ok=false; while(p&&g<14){ if((p.textContent||"").indexOf("不可恢复")>=0){ok=true;break;} p=p.parentElement; g++; }' +
+          'if(!ok) continue; var r=e.getBoundingClientRect();' +
+          'var cx=r.x+r.width/2,cy=r.y+r.height/2;' +
+          'if(cx>=0&&cy>=0&&cx<=vw&&cy<=vh&&r.width>6) return {x:Math.round(cx),y:Math.round(cy)};} return null;})()').catch(function () { return null; });
+        if (pos2) { await this.cdp.click(pos2.x, pos2.y); }
+      } else {
+        // 兜底：DOM 指针事件
+        await this.cdp.eval('(function(){var s=document.querySelectorAll("span");var tg=null;' +
+          'for(var i=0;i<s.length;i++){var e=s[i];if(e.children.length)continue;' +
+          'if((e.textContent||"").trim()!=="删除")continue;' +
+          'var p=e,g=0,ok=false;while(p&&g<12){if((p.textContent||"").indexOf("不可恢复")>=0){ok=true;break;}p=p.parentElement;g++;}' +
+          'if(ok) tg=e;} if(!tg) return false;' +
+          'var r=tg.getBoundingClientRect();var cx=r.x+r.width/2,cy=r.y+r.height/2;' +
+          '["pointerover","pointerenter","pointerdown","mousedown","pointerup","mouseup","click"].forEach(function(tp){' +
+          'var ev=(tp.indexOf("pointer")===0)?new PointerEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,pointerId:1,pointerType:"mouse",isPrimary:true}):new MouseEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,button:0});' +
+          'tg.dispatchEvent(ev);});return true;})()').catch(function () { return false; });
       }
-      deleted.push({ name: row.name, confirm: confirmed });
-      this.emit({ type: 'meta', text: '已删除测试草稿：' + row.name + (confirmed ? '（' + confirmed + '）' : '（未弹确认）') });
-      await sleep(1200);
+      await sleepMs(2600);
+      const after = await countDrafts();
+      deleted.push({ name: hit, before: before, after: after });
+      this.emit({ type: 'meta', text: '删除测试草稿：' + hit + '（' + before + ' → ' + after + '）' });
+      if (after < 0 || after === before) {
+        // 没减少：可能点错/弹层未响应，关弹层后再试一次
+        await closeModals();
+      }
+      lastCount = after;
     }
-    return { ok: deleted.length > 0, deleted: deleted, why: deleted.length ? '' : '没有匹配的测试草稿' };
+    await closeModals();
+    const finalCount = await countDrafts();
+    return { ok: deleted.length > 0 && (finalCount === 0 || finalCount < (deleted[0] ? deleted[0].before : 99)), deleted: deleted, finalCount: finalCount };
   }
-
   /** 等编辑器把内容存下来（番茄会显示「保存中 / 已保存」），避免没存完就点下一步 */
   async waitSaved(timeoutMs) {
     const limit = timeoutMs || 15000;
@@ -1393,6 +1496,14 @@ class SiteDriver {
   /** 点击发布并等待成功信号 */
   async publish(opts) {
     opts = opts || {};
+    // 番茄审核工作时间 7:00-24:00。夜间提交会卡在「审核中」，且无法修改/删除章节。
+    // 除非显式 forceNight，否则拦下，避免把作者的书搞成僵尸章节。
+    const hour = new Date().getHours();
+    if (hour < 7 && !opts.forceNight) {
+      const msg = '现在是 ' + hour + ' 点，番茄审核工作时间为 7:00-24:00；此时发布会卡在「审核中」且无法删除，已自动跳过（置 forceNight 可强行发布）';
+      this.emit({ type: 'warn', text: msg });
+      return { ok: false, skipped: true, reason: msg };
+    }
     // 点「下一步」之前先等编辑器保存完，否则可能带着未落盘的内容跳走
     if (opts.waitSave !== false) {
       const saved = await this.waitSaved(opts.saveTimeoutMs || 15000).catch(function () { return false; });
@@ -1462,6 +1573,18 @@ class SiteDriver {
       throw new Error('未找到发布按钮（已尝试「下一步/发布/提交审核」）');
     }
     // 第二步：番茄点「下一步」后先弹「内容检测方式」，选「仅基础检测」→ 等检测完成
+    // 先等对话框真的出现（最多 12 秒），没出现就再点一次「下一步」
+    for (let w = 0; w < 12; w++) {
+      const t = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
+      if (/内容检测|基础检测|全面检测|发布设置|确认提交/.test(String(t))) break;
+      if (w === 5) {
+        await this.cdp.eval('(function(){var ns=document.querySelectorAll("button,a,div[role=button]");' +
+          'for(var i=0;i<ns.length;i++){var e=ns[i];var t2=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+          'if(t2!=="下一步") continue; e.click(); return true;} return false;})()').catch(function () { return false; });
+        this.emit({ type: 'meta', text: '未出现内容检测框，再点一次「下一步」' });
+      }
+      await sleep(1000);
+    }
     for (let round = 0; round < 4; round++) {
       await sleep(1400);
       const dt = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
@@ -1504,9 +1627,19 @@ class SiteDriver {
       const immediate = await clickByText(this.cdp, ['^立即发布$', '^马上发布$'], { maxLen: 6 }).catch(function () { return ''; });
       if (immediate) { this.emit({ type: 'meta', text: '发布设置：选择「' + immediate + '」' }); await sleep(900); }
 
-      // 3.3 确认提交
-      const pub = await clickByText(this.cdp, ['^确认提交$', '^确定发布$', '^发布$', '^提交审核$', '^确认发布$'], { maxLen: 6 }).catch(function () { return ''; });
-      if (pub) { this.emit({ type: 'meta', text: '发布设置：点击「' + pub + '」' }); await sleep(2500); }
+      // 3.3 确认提交（点完要确认真的离开了编辑器，否则重试）
+      for (let k = 0; k < 3; k++) {
+        const pub = await clickByText(this.cdp, ['^确认提交$', '^确定发布$', '^发布$', '^提交审核$', '^确认发布$'], { maxLen: 6 }).catch(function () { return ''; });
+        if (!pub) break;
+        this.emit({ type: 'meta', text: '发布设置：点击「' + pub + '」' });
+        await sleep(2600);
+        const st = await this.cdp.eval('(function(){var t=document.body?document.body.innerText:"";' +
+          'return {editor:/存草稿/.test(t)&&/下一步/.test(t), text:t.slice(0,120)}})()').catch(function () { return null; });
+        if (st && !st.editor) { this.emit({ type: 'meta', text: '已离开编辑页' }); break; }
+        // 还在编辑器：可能弹了二次确认
+        const cf = await clickByText(this.cdp, ['^确定$', '^确认$', '^继续提交$'], { maxLen: 5 }).catch(function () { return ''; });
+        if (cf) { this.emit({ type: 'meta', text: '已确认「' + cf + '」' }); await sleep(2200); }
+      }
     }
     // 第四步：兜底确认弹层（有就点）
     const confirm = await clickByText(this.cdp, ['^确定$', '^确认发布$', '^提交$'], { maxLen: 6 }).catch(function () { return ''; });
@@ -1517,21 +1650,20 @@ class SiteDriver {
       const after = await this.currentWords().catch(() => before);
       const text = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(() => '');
       const urlNow = this.cdp.wc.getURL();
-      if (/发布成功|提交成功|已提交|保存成功|审核中|审核中状态/.test(text)) {
-        // 回读校验：章节列表里应当能看到本章标题（看不到只提示，不判失败）
-        const t = String(opts.title || '').replace(/\s/g, '').slice(0, 8);
-        if (t && String(text).replace(/\s/g, '').indexOf(t) < 0) {
-          this.emit({ type: 'warn', text: '发布提示成功，但列表里暂时没看到「' + t + '」（可能是延迟刷新）' });
-        }
-        return { ok: true, mode: 'toast' };
-      }
-      // 页面报错（番茄把校验错误直接显示在编辑器里）
-      const errHit = String(text).match(/(只支持阿拉伯数字|不能为空|请输入|字数不足|请填写|发布失败|提交失败)/);
+      // 关键：页面静态文案里有「夜间发文会卡在审核中状态」，不能把「审核中」当成功标志。
+      const stillEditor = /存草稿/.test(String(text)) && /下一步/.test(String(text));
+      const toast = await this.cdp.eval('(function(){var o=[];' +
+        'var ns=document.querySelectorAll("[class*=message],[class*=toast],[class*=notification],[class*=notice],[class*=result]");' +
+        'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+        'var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+        'if(!t||t.length>60||r.width<40) continue; o.push(t);} return o;})()').catch(function () { return []; });
+      const toastHit = (toast || []).filter(function (t) { return /发布成功|提交成功|已提交|提交审核成功/.test(t); })[0];
+      const errHit = String(text).match(/(只支持阿拉伯数字|不能为空|字数不足|请填写作品|发布失败|提交失败)/);
       if (errHit) return { ok: false, clicked: clicked, reason: '页面提示：' + errHit[0] };
-      if (urlNow !== urlBefore && /chapter-manage|book-manage/.test(urlNow)) return { ok: true, mode: 'nav' };
-      // 只有「还在编辑器里、但正文确实被清空」才算成功（整页换掉不算）
-      if (before > 50 && after < Math.max(5, before * 0.2) &&
-          /下一步|存草稿|正文字数/.test(String(text))) return { ok: true, mode: 'cleared' };
+      if (toastHit) { this.emit({ type: 'meta', text: '发布提示：' + toastHit }); return { ok: true, mode: 'toast' }; }
+      if (urlNow !== urlBefore && /chapter-manage|book-manage/.test(urlNow) && !stillEditor) return { ok: true, mode: 'nav' };
+      if (!stillEditor) return { ok: true, mode: 'left-editor' };
+      if (before > 50 && after < Math.max(5, before * 0.2)) return { ok: true, mode: 'cleared' };
     }
     return { ok: false, clicked: clicked, reason: '未检测到发布成功的页面反馈' };
   }
