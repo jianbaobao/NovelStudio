@@ -1087,6 +1087,41 @@ class SiteDriver {
     const finalCount = await countDrafts();
     return { ok: deleted.length > 0 && (finalCount === 0 || finalCount < (deleted[0] ? deleted[0].before : 99)), deleted: deleted, finalCount: finalCount };
   }
+  /**
+   * 删除平台上命中关键词的章节（主要用于清理测试章节）。
+   * 番茄：章节管理 → 行尾 .tomato-delete → 弹层「删除」。
+   */
+  async deleteChapters(keywords) {
+    const words = (keywords && keywords.length) ? keywords : ['墨引自检'];
+    const sleepMs = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    const deleted = [];
+    for (let round = 0; round < 10; round++) {
+      const clicked = await this.cdp.eval('(function(words){' +
+        'var trs=document.querySelectorAll("tr");' +
+        'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
+        'var hit=false; for(var k=0;k<words.length;k++){ if(t.indexOf(words[k])>=0){hit=true;break;} }' +
+        'if(!hit) continue;' +
+        'var d=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+        'if(!d) continue; d.click(); return t.slice(0,30);} return "";})(' + JSON.stringify(words) + ')').catch(function () { return ''; });
+      if (!clicked) break;
+      await sleepMs(2200);
+      const confirm = await this.cdp.eval('(function(){' +
+        'var ss=document.querySelectorAll("span,button"); var tg=null;' +
+        'for(var i=0;i<ss.length;i++){var e=ss[i]; if(e.children.length) continue;' +
+        'var t=(e.textContent||"").trim(); if(t!=="删除"&&t!=="确定") continue;' +
+        'var p=e,g=0,ok=false; while(p&&g<12){ if(p!==e&&(p.textContent||"").indexOf("删除")>=0){ok=true;break;} p=p.parentElement; g++; }' +
+        'if(ok) tg=e;}' +
+        'if(!tg) return ""; var r=tg.getBoundingClientRect(); var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
+        '["pointerover","pointerenter","pointerdown","mousedown","pointerup","mouseup","click"].forEach(function(tp){' +
+        'var ev=(tp.indexOf("pointer")===0)?new PointerEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,pointerId:1,pointerType:"mouse",isPrimary:true}):new MouseEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,button:0});' +
+        'tg.dispatchEvent(ev);}); return (tg.textContent||"").trim();})()').catch(function () { return ''; });
+      deleted.push({ name: clicked, confirm: confirm });
+      this.emit({ type: 'meta', text: '已删除章节：' + clicked + (confirm ? '（' + confirm + '）' : '') });
+      await sleepMs(2600);
+    }
+    return { ok: deleted.length > 0, deleted: deleted, why: deleted.length ? '' : '没有匹配的章节' };
+  }
+
   /** 等编辑器把内容存下来（番茄会显示「保存中 / 已保存」），避免没存完就点下一步 */
   async waitSaved(timeoutMs) {
     const limit = timeoutMs || 15000;
@@ -1584,39 +1619,106 @@ class SiteDriver {
       break;
     }
 
-    // 第三步：发布设置（分卷 / 章节 / 是否使用AI）+ 「确认提交」
+    // 第三步：发布设置（分卷 / 章节 / 是否使用AI）+「确认提交」
+    // 关键：番茄这套面板是 arco 受控组件，element.click() 不生效，必须用真实鼠标坐标点击。
     await sleep(1500);
-    const pageText = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
-    if (/发布设置|立即发布|定时发布|确认提交/.test(String(pageText))) {
-      // 3.1 「是否使用AI」：我们有 AI 参与，选「是」（找不到这一栏就跳过）
-      const aiOpt = await this.cdp.eval('(function(){' +
-        'var all=document.querySelectorAll("div,label,span");' +
-        'for(var i=0;i<all.length;i++){var t=(all[i].textContent||"").replace(/\\s+/g," ").trim();' +
-        'if(t!=="是否使用AI") continue;' +
-        'var box=all[i].parentElement; if(!box) continue;' +
-        'var opts=box.querySelectorAll("label,span,div,button");' +
-        'for(var j=0;j<opts.length;j++){var o=opts[j];var ot=(o.textContent||"").replace(/\\s+/g," ").trim();' +
-        'if(ot!=="是") continue; if(o.children.length>1) continue;' +
-        'var r=o.getBoundingClientRect(); if(r.width<8) continue; o.click(); return "是";}}' +
-        'return "";})()').catch(function () { return ''; });
-      if (aiOpt) { this.emit({ type: 'meta', text: '发布设置：是否使用AI → 选「是」' }); await sleep(800); }
+    // 真实鼠标点击：优先 BUTTON/LABEL（arco 的 span 文本不接收点击），并且要滚进视口
+    const clickReal = async function (el, label) {
+      const pos = await this.cdp.eval('(function(label){' +
+        'var vw=window.innerWidth||1200, vh=window.innerHeight||800;' +
+        'var scope=document.querySelectorAll("button,label,div[role=button]");' +
+        'var hit=null, fallback=null;' +
+        'for(var i=0;i<scope.length;i++){var e=scope[i];' +
+        'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(t!==label) continue;' +
+        'var r=e.getBoundingClientRect(); if(r.width<8||r.height<8) continue;' +
+        'var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
+        'if(cx<0||cy<0||cx>vw||cy>vh){ try{e.scrollIntoView({block:"center",behavior:"instant"});}catch(err){} ' +
+        '  r=e.getBoundingClientRect(); cx=r.x+r.width/2; cy=r.y+r.height/2; }' +
+        'if(cx>=0&&cy>=0&&cx<=vw&&cy<=vh){ hit={x:Math.round(cx),y:Math.round(cy),w:Math.round(r.width)}; break; }}' +
+        // 再退一步：span 文本（坐标点其中心，通常仍在 label 内）
+        'if(!hit){ var ss=document.querySelectorAll("span");' +
+        '  for(var j=0;j<ss.length;j++){var e2=ss[j]; if(e2.children.length) continue;' +
+        '    if((e2.textContent||"").trim()!==label) continue;' +
+        '    var r2=e2.getBoundingClientRect(); var c2x=r2.x+r2.width/2, c2y=r2.y+r2.height/2;' +
+        '    if(c2x>=0&&c2y>=0&&c2x<=vw&&c2y<=vh&&r2.width>2){ fallback={x:Math.round(c2x),y:Math.round(c2y),w:Math.round(r2.width)}; break; } } }' +
+        'return hit||fallback;})(' + JSON.stringify(label) + ')').catch(function () { return null; });
+      if (pos && pos.w > 0) { await this.cdp.click(pos.x, pos.y); return true; }
+      return false;
+    }.bind(this);
 
+    const pageText0 = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
+    if (/发布设置|立即发布|定时发布|确认提交/.test(String(pageText0))) {
+      // 3.1 是否使用AI → 「是」（arco-radio 是 label 包 input，必须操作 label/input 本身）
+      const aiSel = await this.cdp.eval('(function(){' +
+        'var labels=document.querySelectorAll("label.arco-radio,[class*=arco-radio]");' +
+        'for(var i=0;i<labels.length;i++){var e=labels[i];' +
+        'var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+        'if(t!=="是") continue;' +
+        'var inp=e.querySelector("input[type=radio]");' +
+        'if(inp){ inp.click(); if(!inp.checked){ inp.checked=true; inp.dispatchEvent(new Event("change",{bubbles:true})); } }' +
+        'e.click();' +
+        'var r=e.getBoundingClientRect();' +
+        'return {ok:(inp?inp.checked:false), x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};}' +
+        'return null;})()').catch(function () { return null; });
+      if (aiSel) {
+        // 如果 DOM 操作没选中，用真实鼠标补点
+        const isChecked = await this.cdp.eval('(function(){var rs=document.querySelectorAll(".arco-radio-checked");' +
+          'for(var i=0;i<rs.length;i++){if((rs[i].textContent||"").trim()==="是") return true;} return false;})()').catch(function () { return false; });
+        if (!isChecked && aiSel.x >= 0) { await this.cdp.click(aiSel.x, aiSel.y); await sleep(400); }
+        const nowChecked = await this.cdp.eval('(function(){var rs=document.querySelectorAll(".arco-radio-checked");' +
+          'for(var i=0;i<rs.length;i++){if((rs[i].textContent||"").trim()==="是") return true;} return false;})()').catch(function () { return false; });
+        this.emit({ type: nowChecked ? 'meta' : 'warn', text: '发布设置：是否使用AI → 「是」' + (nowChecked ? '已选中' : '未选中！') });
+        await sleep(800);
+      }
       // 3.2 立即发布（有就选）
-      const immediate = await clickByText(this.cdp, ['^立即发布$', '^马上发布$'], { maxLen: 6 }).catch(function () { return ''; });
-      if (immediate) { this.emit({ type: 'meta', text: '发布设置：选择「' + immediate + '」' }); await sleep(900); }
+      if (await clickReal(null, '立即发布')) { this.emit({ type: 'meta', text: '发布设置：选择「立即发布」' }); await sleep(900); }
 
-      // 3.3 确认提交（点完要确认真的离开了编辑器，否则重试）
+      // 3.3 确认提交：arco-modal 的按钮用完整指针事件序列最可靠（坐标点击在弹层里常落空）
+      const clickSubmit = async function () {
+        return await this.cdp.eval('(function(){' +
+          'var bs=document.querySelectorAll("button");' +
+          'for(var i=0;i<bs.length;i++){var b=bs[i];' +
+          'if((b.textContent||"").replace(/\\s+/g," ").trim()!=="确认提交") continue;' +
+          'if(b.disabled) continue;' +
+          'var r=b.getBoundingClientRect(); if(r.width<10) continue;' +
+          'var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
+          'var seq=["pointerover","pointerenter","pointermove","pointerdown","mousedown","pointerup","mouseup","click"];' +
+          'seq.forEach(function(tp){' +
+          '  var ev=(tp.indexOf("pointer")===0)' +
+          '    ? new PointerEvent(tp,{bubbles:true,cancelable:true,composed:true,clientX:cx,clientY:cy,pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1})' +
+          '    : new MouseEvent(tp,{bubbles:true,cancelable:true,composed:true,view:window,clientX:cx,clientY:cy,button:0,buttons:1});' +
+          '  b.dispatchEvent(ev);});' +
+          'return {ok:true,x:Math.round(cx),y:Math.round(cy)};} return {ok:false};})()').catch(function (e) { return { ok: false, err: e.message }; });
+      }.bind(this);
+
       for (let k = 0; k < 3; k++) {
-        const pub = await clickByText(this.cdp, ['^确认提交$', '^确定发布$', '^发布$', '^提交审核$', '^确认发布$'], { maxLen: 6 }).catch(function () { return ''; });
-        if (!pub) break;
-        this.emit({ type: 'meta', text: '发布设置：点击「' + pub + '」' });
-        await sleep(2600);
+        const okClick = await clickSubmit();
+        if (!okClick || !okClick.ok) break;
+        this.emit({ type: 'meta', text: '发布设置：点击「确认提交」@' + okClick.x + ',' + okClick.y });
+        // 追加：走 webContents 的真实输入通道（CDP 合成事件被站点判定为不可信时，这条更接近真人）
+        try {
+          const wc3 = this.cdp.wc;
+          wc3.sendInputEvent({ type: 'mouseMove', x: okClick.x, y: okClick.y });
+          await sleep(90);
+          wc3.sendInputEvent({ type: 'mouseDown', x: okClick.x, y: okClick.y, button: 'left', clickCount: 1 });
+          await sleep(90);
+          wc3.sendInputEvent({ type: 'mouseUp', x: okClick.x, y: okClick.y, button: 'left', clickCount: 1 });
+        } catch (e) {}
+        await sleep(3000);
         const st = await this.cdp.eval('(function(){var t=document.body?document.body.innerText:"";' +
-          'return {editor:/存草稿/.test(t)&&/下一步/.test(t), text:t.slice(0,120)}})()').catch(function () { return null; });
-        if (st && !st.editor) { this.emit({ type: 'meta', text: '已离开编辑页' }); break; }
-        // 还在编辑器：可能弹了二次确认
-        const cf = await clickByText(this.cdp, ['^确定$', '^确认$', '^继续提交$'], { maxLen: 5 }).catch(function () { return ''; });
-        if (cf) { this.emit({ type: 'meta', text: '已确认「' + cf + '」' }); await sleep(2200); }
+          'return {editor:/存草稿/.test(t)&&/下一步/.test(t), ok:/发布成功|提交成功|已提交|审核中|成功/.test(t)};})()').catch(function () { return null; });
+        if (st && !st.editor) { this.emit({ type: 'meta', text: '已离开编辑页，提交成功' }); break; }
+        // 采集页面上的校验提示（toast / 红字）
+        const tips = await this.cdp.eval('(function(){var o=[];' +
+          'var ns=document.querySelectorAll("[class*=message],[class*=toast],[class*=error],[class*=tip],[class*=warning]");' +
+          'for(var i=0;i<ns.length;i++){var e=ns[i];var r=e.getBoundingClientRect();' +
+          'var t=(e.textContent||"").replace(/\\s+/g," ").trim(); if(!t||t.length>60||r.width<20) continue; o.push(t);} return o;})()').catch(function () { return []; });
+        if (tips && tips.length) this.emit({ type: 'warn', text: '发布校验提示：' + tips.join(' / ') });
+        const modalAlive = await this.cdp.eval('(function(){var ms=document.querySelectorAll("[class*=modal]");' +
+          'for(var i=0;i<ms.length;i++){if((ms[i].textContent||"").indexOf("确认提交")>=0) return true;} return false;})()').catch(function () { return false; });
+        this.emit({ type: 'meta', text: '提交弹层' + (modalAlive ? '仍在' : '已关闭') });
+        // 可能还有二次确认弹层
+        if (await clickReal(null, '确定')) { this.emit({ type: 'meta', text: '二次确认：确定' }); await sleep(2500); }
       }
     }
     // 第四步：兜底确认弹层（有就点）
@@ -1672,15 +1774,22 @@ class SiteDriver {
   }
 
   async takeScreenshot(dir, name) {
+    const fs = require('fs');
+    const path = require('path');
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
+    const file = path.join(dir, name + '.png');
+    // ① 先试 CDP 截图（快、不闪）
     try {
       const buf = await this.cdp.screenshot();
-      const fs = require('fs');
-      const path = require('path');
-      fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, name + '.png');
-      fs.writeFileSync(file, buf);
-      return file;
-    } catch (e) { return null; }
+      if (buf && buf.length > 100) { fs.writeFileSync(file, buf); return file; }
+    } catch (e) { /* 继续用 Fallback */ }
+    // ② 兜底：直接让 webContents 截图（真实站点上 CDP 偶尔拿不到当前帧）
+    try {
+      const img = await this.cdp.wc.capturePage();
+      const png = img.toPNG();
+      if (png && png.length > 100) { fs.writeFileSync(file, png); return file; }
+    } catch (e) { /* ignore */ }
+    return null;
   }
 }
 

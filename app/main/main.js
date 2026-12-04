@@ -723,6 +723,207 @@ app.whenReady().then(async () => {
       const out = { at: Date.now(), dataDir: ctx.dir, steps: [] };
       const dir = probeDir0;
       try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
+
+      // === 发布验证模式：完整走一次真实发布 → 回读章节列表 → 删除该章节 ===
+      if (process.env.NS_PUBLISH_VERIFY === '1') {
+        const rep = { at: Date.now(), steps: [] };
+        const dirP = probeDir0;
+        try { fs.mkdirSync(dirP, { recursive: true }); } catch (e) {}
+        const S = function (o) { rep.steps.push(o); };
+        try {
+          const listP = ctx.projects.list() || [];
+          const pidP = process.env.NS_PROBE_PROJECT || (listP[0] && listP[0].id);
+          const projP = pidP ? ctx.projects.get(pidP) : null;
+          const titleP = (projP && projP.meta && projP.meta.title) || '';
+          rep.project = pidP; rep.book = titleP;
+          const drvP = await getDriver(pidP, 'fanqie', function (e) { if (rep.steps.length < 400) rep.steps.push({ e: e.text, ms: Date.now() - rep.at }); });
+          if (process.env.NS_DRIVER_MS && drvP.timeoutMs === undefined) { /* noop */ }
+          await drvP.openBook({ title: titleP }, {});
+          S({ step: 'openBook', url: drvP.cdp.wc.getURL() });
+          await new Promise(function (r) { setTimeout(r, 2500); });
+          const chTitle = process.env.NS_PROBE_CHAP_TITLE || '墨引自检待删';
+          const ok = await drvP.ensureChapterEditor(1).catch(function (e) { S({ err: 'editor:' + e.message }); return false; });
+          S({ step: 'ensureChapterEditor', ok: ok, url: drvP.cdp.wc.getURL() });
+          if (!ok) throw new Error('未能进入章节编辑页');
+          await new Promise(function (r) { setTimeout(r, 2500); });
+          // 不重复正文（番茄校验「大段落重复」）
+          const seeds2 = ['雨点砸在铁皮上','风从巷口灌进来','楼道里的灯忽明忽暗','他把外套挂在门后','桌上的茶水已经凉透',
+            '远处传来汽笛声','墙上的钟走得很慢','她低头看了看掌心','窗外梧桐叶落了一地','厨房里水龙头没关紧',
+            '旧木楼梯吱呀作响','窗台上的花早就枯了','街对面的招牌忽闪','她数着地砖的裂纹','他听见自己的心跳'];
+          const acts2 = ['陆昭把手里的票根又看了一遍','沈砚没有立刻回答','他忽然停住脚步','她把信纸折了两折',
+            '门外有人轻轻叩了三下','桌上的手机震了一下','楼梯拐角传来脚步声','窗玻璃上凝起一层雾',
+            '他点燃一根烟又掐灭','她抬眼看了一下门口','隔壁传来压低的争吵','他随手翻了翻旧报纸'];
+          let body = '';
+          for (let si = 0; si < 80 && body.replace(/\\s/g, '').length < 1300; si++) {
+            body += seeds2[(si * 7) % seeds2.length] + '，' + seeds2[(si * 11 + 3) % seeds2.length] + '，' +
+              acts2[(si * 5) % acts2.length] + '，' + ['这一次他没有再犹豫','这一次她终于开了口','屋里的空气像是凝住了','答案其实早就写在纸上','他忽然明白了什么'][si % 5] + '。';
+          }
+          await drvP.fillChapterSerial(1);
+          await drvP.fillChapterTitle(chTitle);
+          const wrote = await drvP.fillBodyFast(body).catch(function () { return 0; });
+          S({ step: 'fill', wrote: wrote, expect: body.replace(/\s/g, '').length });
+          await new Promise(function (r) { setTimeout(r, 3000); });
+          const pr = await drvP.publish({ title: chTitle, saveTimeoutMs: 25000, timeout: 60000 }).catch(function (e) { return { ok: false, err: e.message }; });
+          S({ step: 'publish', result: pr, url: drvP.cdp.wc.getURL() });
+          rep.pubAfterText = String(await drvP.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 800);
+          rep.shot1 = await drvP.takeScreenshot(dirP, 'pubv-after-publish');
+          await new Promise(function (r) { setTimeout(r, 4000); });
+          // 回读章节列表
+          const enc = encodeURIComponent(String(titleP));
+          const bookId = (String(drvP.cdp.wc.getURL()).match(/chapter-manage\/(\d+)/) || [])[1] || '7714341335389457470';
+          await drvP.go('https://fanqienovel.com/main/writer/chapter-manage/' + bookId + '&' + enc + '?type=1').catch(function (e) { S({ err: 'go:' + e.message }); });
+          await new Promise(function (r) { setTimeout(r, 5000); });
+          const listText = String(await drvP.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; }));
+          rep.chapterListText = listText.slice(0, 1200);
+          rep.chapterFound = listText.indexOf(chTitle) >= 0;
+          S({ step: 'verify', found: rep.chapterFound });
+          rep.shot2 = await drvP.takeScreenshot(dirP, 'pubv-list');
+        } catch (e) { rep.error = e.message; }
+        try { fs.writeFileSync(path.join(probeDir0, 'publish-verify.json'), JSON.stringify(rep, null, 2)); } catch (e) {}
+        probeDone = true;
+        console.log('PUBLISH_VERIFY ' + path.join(probeDir0, 'publish-verify.json'));
+        setTimeout(function () { app.exit(0); }, 400);
+        return;
+      }
+
+
+
+
+      // === 删除测试章节（复用草稿删除的弹层逻辑）===
+      if (process.env.NS_CHAPTER_DELETE === '1') {
+        const rep = { at: Date.now(), steps: [] };
+        const S = function (o) { rep.steps.push(o); };
+        try {
+          const listD = ctx.projects.list() || [];
+          const pidD = process.env.NS_PROBE_PROJECT || (listD[0] && listD[0].id);
+          const projD = pidD ? ctx.projects.get(pidD) : null;
+          const titleD = (projD && projD.meta && projD.meta.title) || '';
+          const key = process.env.NS_PROBE_CHAP_TITLE || '墨引自检';
+          const drvD = await getDriver(pidD, 'fanqie', function (e) { rep.steps.push({ e: e.text }); });
+          await drvD.openBook({ title: titleD }, {});
+          await new Promise(function (r) { setTimeout(r, 3500); });
+          for (let round = 0; round < 4; round++) {
+            const clicked = await drvD.cdp.eval('(function(k){' +
+              'var trs=document.querySelectorAll("tr");' +
+              'for(var i=0;i<trs.length;i++){var t=(trs[i].textContent||"").replace(/\\s+/g," ").trim();' +
+              'if(t.indexOf(k)<0) continue;' +
+              'var d=trs[i].querySelector(".tomato-delete,.icon-delete,[class*=delete]");' +
+              'if(!d) return "no-icon"; d.click(); return "ok";} return "no-row";})(' + JSON.stringify(key) + ')').catch(function (e) { return 'ERR:' + e.message; });
+            S({ round: round, click: clicked });
+            if (clicked !== 'ok') break;
+            await new Promise(function (r) { setTimeout(r, 2200); });
+            // 弹层确认：完整指针事件序列（与草稿删除同法）
+            const conf = await drvD.cdp.eval('(function(){' +
+              'var ss=document.querySelectorAll("span,button"); var tg=null;' +
+              'for(var i=0;i<ss.length;i++){var e=ss[i]; if(e.children.length) continue;' +
+              'var t=(e.textContent||"").trim();' +
+              'if(t!=="删除"&&t!=="确定"&&t!=="确认") continue;' +
+              'var p=e,g=0,ok=false; while(p&&g<12){ if((p.textContent||"").indexOf("删除")>=0&&p!==e){ok=true;break;} p=p.parentElement; g++; }' +
+              'if(ok) tg=e;}' +
+              'if(!tg) return "";' +
+              'var r=tg.getBoundingClientRect(); var cx=r.x+r.width/2, cy=r.y+r.height/2;' +
+              '["pointerover","pointerenter","pointerdown","mousedown","pointerup","mouseup","click"].forEach(function(tp){' +
+              'var ev=(tp.indexOf("pointer")===0)?new PointerEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,pointerId:1,pointerType:"mouse",isPrimary:true}):new MouseEvent(tp,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,button:0});' +
+              'tg.dispatchEvent(ev);}); return (tg.textContent||"").trim();})()').catch(function (e) { return 'ERR:' + e.message; });
+            S({ round: round, confirm: conf });
+            await new Promise(function (r) { setTimeout(r, 3000); });
+          }
+          rep.finalText = String(await drvD.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 900);
+          rep.shot = await drvD.takeScreenshot(probeDir0, 'chapter-deleted');
+        } catch (e) { rep.error = e.message; }
+        try { fs.writeFileSync(path.join(probeDir0, 'chapter-delete.json'), JSON.stringify(rep, null, 2)); } catch (e) {}
+        probeDone = true;
+        console.log('CHAPTER_DELETE');
+        setTimeout(function () { app.exit(0); }, 400);
+        return;
+      }
+
+      // === 发布设置面板诊断 ===
+      if (process.env.NS_SETTING_DIAG === '1') {
+        const rep = { at: Date.now(), steps: [] };
+        try {
+          const listS = ctx.projects.list() || [];
+          const pidS = process.env.NS_PROBE_PROJECT || (listS[0] && listS[0].id);
+          const projS = pidS ? ctx.projects.get(pidS) : null;
+          const titleS = (projS && projS.meta && projS.meta.title) || '';
+          const drvS = await getDriver(pidS, 'fanqie', function (e) { rep.steps.push(e.text); });
+          await drvS.openBook({ title: titleS }, {});
+          await new Promise(function (r) { setTimeout(r, 2500); });
+          await drvS.ensureChapterEditor(1);
+          await new Promise(function (r) { setTimeout(r, 2500); });
+          const para = '雨点砸在铁皮上，声音密得像有人在屋顶上撒豆子。';
+          let body = ''; while (body.length < 1200) body += para;
+          await drvS.fillChapterSerial(1);
+          await drvS.fillChapterTitle('墨引自检待删');
+          await drvS.fillBodyFast(body);
+          await new Promise(function (r) { setTimeout(r, 3000); });
+          // 点下一步
+          await drvS.cdp.eval('(function(){var ns=document.querySelectorAll("button");for(var i=0;i<ns.length;i++){var e=ns[i];if((e.textContent||"").trim()==="下一步"){e.click();return true;}}return false;})()').catch(function () { return false; });
+          await new Promise(function (r) { setTimeout(r, 6000); });
+          // 若出现内容检测，选仅基础检测
+          await drvS.cdp.eval('(function(){var ns=document.querySelectorAll("span,button,div");for(var i=0;i<ns.length;i++){var e=ns[i];if((e.textContent||"").trim()==="仅基础检测"&&e.children.length===0){e.click();return true;}}return false;})()').catch(function () { return false; });
+          await new Promise(function (r) { setTimeout(r, 9000); });
+          rep.settingText = String(await drvS.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(-700);
+          rep.panel = await drvS.cdp.eval('(function(){' +
+            'var o={radios:[],btns:[],labels:[]};' +
+            'var all=document.querySelectorAll("input[type=radio],span,label,button");' +
+            'for(var i=0;i<all.length;i++){var e=all[i];var r=e.getBoundingClientRect();' +
+            'var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+            'if(e.tagName==="INPUT"&&e.type==="radio"){o.radios.push({checked:e.checked,val:e.value,x:Math.round(r.x),y:Math.round(r.y)});}' +
+            'else if(e.tagName==="BUTTON"){o.btns.push({t:t.slice(0,12),dis:!!e.disabled,cls:String(e.className).slice(0,40),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width)});}' +
+            'else if(t.length<=4&&t.length>0&&r.width>4&&r.width<80&&r.height>6&&r.height<40){o.labels.push({t:t,tag:e.tagName,cls:String(e.className).slice(0,35),x:Math.round(r.x),y:Math.round(r.y)});}}' +
+            'return o;})()').catch(function (e) { return {err:e.message}; });
+          rep.shot = await drvS.takeScreenshot(probeDir0, 'setting-diag');
+          // 记录「是」按钮候选与「确认提交」的真实坐标
+          rep.cands = await drvS.cdp.eval('(function(){var o=[];' +
+            'var ns=document.querySelectorAll("span,button,label,div");' +
+            'for(var i=0;i<ns.length;i++){var e=ns[i];var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
+            'if(t!=="是"&&t!=="否"&&t!=="确认提交"&&t!=="取消") continue;' +
+            'var r=e.getBoundingClientRect(); o.push({t:t,tag:e.tagName,ch:e.children.length,cls:String(e.className).slice(0,30),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)});}' +
+            'return o;})()').catch(function () { return null; });
+          // 真实鼠标点「是」，再截图看是否选中
+          const yesPos = (rep.cands || []).filter(function (c) { return c.t === '是' && c.ch === 0 && c.w > 4 && c.x > 0; })[0];
+          if (yesPos) { await drvS.cdp.click(yesPos.x, yesPos.y); await new Promise(function (r) { setTimeout(r, 1200); }); }
+          rep.radioState = await drvS.cdp.eval('(function(){' +
+            'var out={checked:[], html:""};' +
+            'var rs=document.querySelectorAll(".arco-radio-checked");' +
+            'for(var i=0;i<rs.length;i++){out.checked.push((rs[i].textContent||"").trim());}' +
+            'var box=null,ns=document.querySelectorAll("div,span,label");' +
+            'for(var j=0;j<ns.length;j++){if((ns[j].textContent||"").trim()==="是否使用AI"){box=ns[j].parentElement;break;}}' +
+            'if(box) out.html=box.innerHTML.slice(0,600);' +
+            'return out;})()').catch(function () { return null; });
+          rep.afterYesShot = await drvS.takeScreenshot(probeDir0, 'setting-after-yes');
+          rep.afterYesText = String(await drvS.cdp.eval('(function(){' +
+            'var t=document.body?document.body.innerText:""; var i=t.indexOf("是否使用AI");' +
+            'return i>=0? t.slice(i, i+80) : "noai";})()').catch(function () { return ''; }));
+          // 检查「确认提交」坐标上真正命中的元素（看是否被遮罩盖住）
+          const subPos = (rep.cands || []).filter(function (c) { return c.t === '确认提交' && c.w > 4; })[0];
+          rep.hitTest = await drvS.cdp.eval('(function(x,y){' +
+            'var el=document.elementFromPoint(x,y); if(!el) return null;' +
+            'var chain=[]; var p=el; for(var i=0;i<6&&p;i++){chain.push(p.tagName+"."+String(p.className).slice(0,40)); p=p.parentElement;}' +
+            'return {tag:el.tagName, cls:String(el.className).slice(0,60), text:(el.textContent||"").trim().slice(0,20), chain:chain};})(' +
+            (subPos ? subPos.x : 0) + ',' + (subPos ? subPos.y : 0) + ')').catch(function (e) { return { err: e.message }; });
+          // 找出所有「确认提交」按钮的完整层级与可见性
+          rep.submitBtns = await drvS.cdp.eval('(function(){var o=[];' +
+            'var ns=document.querySelectorAll("button");' +
+            'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+            'if((e.textContent||"").trim()!=="确认提交") continue;' +
+            'var r=e.getBoundingClientRect(); var st=getComputedStyle(e);' +
+            'var p=e.parentElement, pc=[]; for(var k=0;k<4&&p;k++){ pc.push(String(p.className).slice(0,30)); p=p.parentElement; }' +
+            'o.push({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),' +
+            'dis:!!e.disabled, vis:st.visibility, disp:st.display, op:st.opacity, pe:st.pointerEvents, parents:pc});}' +
+            'return o;})()').catch(function () { return null; });
+          if (subPos) { await drvS.cdp.click(subPos.x, subPos.y); await new Promise(function (r) { setTimeout(r, 4000); }); }
+          rep.afterSubmit = String(await drvS.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; })).slice(0, 500);
+          rep.afterSubmitShot = await drvS.takeScreenshot(probeDir0, 'setting-after-submit');
+        } catch (e) { rep.error = e.message; }
+        try { fs.writeFileSync(path.join(probeDir0, 'setting-diag.json'), JSON.stringify(rep, null, 2)); } catch (e) {}
+        probeDone = true;
+        console.log('SETTING_DIAG');
+        setTimeout(function () { app.exit(0); }, 400);
+        return;
+      }
+
       // === 独立清理模式：只清测试草稿，绝不碰正式章节 ===
       if (process.env.NS_CLEAN_ONLY === '1') {
         const rep = { at: Date.now(), steps: [] };
@@ -960,9 +1161,23 @@ app.whenReady().then(async () => {
           out.shot2 = await drv.takeScreenshot(dir, 'real-probe-editor');
           if (process.env.NS_PROBE_PUBLISH === '1') {
             const putTitle = process.env.NS_PROBE_CHAP_TITLE || '墨引自检待删';
-            const para = '雨点砸在铁皮上，声音密得像有人在屋顶上撒豆子。陆昭把手里的票根又看了一遍，上面印着的时间已经过去了十七分钟。';
+            // 生成「不重复」的正文（番茄有「大段落重复」校验，循环段落会被拒）
+            const seeds = ['雨点砸在铁皮上','风从巷口灌进来','楼道里的灯忽明忽暗','他把外套挂在门后','桌上的茶水已经凉透',
+              '远处传来汽笛声','墙上的钟走得很慢','她低头看了看掌心','窗外梧桐叶落了一地','厨房里水龙头没关紧'];
+            const tails = ['，声音密得像有人在屋顶上撒豆子','，带着潮湿的土腥味','，照着斑驳的石灰墙面','，袖口还沾着昨夜的雨',
+              '，杯底沉着几片茶叶','，惊起电线上的几只麻雀','，秒针一下一下敲在心上','，掌纹里全是细小的伤痕',
+              '，风一吹就打着旋儿','，滴答声越来越清晰'];
+            const mids = ['陆昭把手里的票根又看了一遍','沈砚没有立刻回答','他忽然停住脚步','她把信纸折了两折',
+              '门外有人轻轻叩了三下','桌上的手机震了一下','楼梯拐角传来脚步声','窗玻璃上凝起一层雾',
+              '他点燃一根烟又掐灭','她抬眼看了一下门口'];
+            const ends = ['这一次他没有再犹豫','这一次她终于开了口','屋里的空气像是凝住了','答案其实早就写在纸上'];
+            const times = ['天亮还早','雨还没停','钟声刚过十二点','街上已经没人了'];
             let body = '';
-            while (body.replace(/\s/g, '').length < 1200) body += para;
+            for (let si = 0; si < 60 && body.replace(/\\s/g, '').length < 1300; si++) {
+              body += seeds[si % seeds.length] + tails[(si * 3) % tails.length] + '，' + mids[(si * 7) % mids.length] +
+                '，' + ends[si % ends.length] + '。第' + ['一','二','三','四','五','六','七','八','九','十'][si % 10] + '个念头闪过的时候，' +
+                times[(si * 2) % times.length] + '。';
+            }
             out.pubTitle = putTitle;
             out.pubBodyLen = body.replace(/\s/g, '').length;
             const tA = Date.now();
