@@ -30,7 +30,6 @@ function readAnyText(fp) {
   }
   return { text: fs.readFileSync(fp, 'utf8'), bytes: stat.size, encoding: 'utf-8', invalid: false };
 }
-const { MockHost } = require('../mock/mockhost.js');
 const { Publisher } = require('../publish/publisher.js');
 const { JobRunner } = require('../jobs/runner.js');
 
@@ -41,7 +40,6 @@ const isMac = process.platform === 'darwin';
 let mainWindow = null;
 let dbWindow = null;
 let browser = null;
-let mockHost = null;
 let tray = null;
 let trayTip = '墨引 · AI 小说工坊';
 let isQuitting = false;
@@ -162,7 +160,6 @@ function bootstrap() {
   });
   runner.on('job:event', (e) => send('job:event', e));
   deps.runner = runner;
-  mockHost = new MockHost(logger);
   ctx = deps;
   logger.onLine((line) => send('log:line', line));
   training.on('change', () => broadcast('db:changed', {}));
@@ -170,34 +167,22 @@ function bootstrap() {
   return deps;
 }
 
-async function ensureMock() {
-  if (!mockHost) return null;
-  if (mockHost.server) return mockHost.url();
-  const port = Number(ctx.settings.get('sites.mock.port', 7788));
-  const url = await mockHost.start(port, ctx.dir);
-  ctx.settings.patch({ sites: { mock: { baseUrl: url } } });
-  ctx.logger.info('mock', '沙盒作者后台已启动：' + url);
-  return url;
-}
-
 async function ensureSiteTab(key, pathname) {
   const existing = Array.from(browser.tabs.values()).find(t => t.site === key);
   if (existing) { browser.activate(existing.id); return existing; }
   const cfg = ctx.settings.get('sites.' + key, {}) || {};
   let url;
-  if (key === 'mock') url = (await ensureMock()) + (pathname || '/login');
-  else url = String(cfg.baseUrl || '').replace(/\/+$/, '') + (pathname || cfg.loginPath || '/');
+  url = String(cfg.baseUrl || '').replace(/\/+$/, '') + (pathname || cfg.loginPath || '/');
   const tab = browser.create({ url: url, site: key, partition: 'persist:' + key, title: cfg.name || key });
   await new Promise(r => setTimeout(r, 700));
   return tab;
 }
 
 async function getDriver(projectId, platform, onEvent) {
-  const key = platform || 'mock';
+  const key = platform || 'fanqie';
   let cfg = ctx.settings.get('sites.' + key, null);
-  if (!cfg) throw new Error('未配置平台：' + key);
+  if (!cfg) throw new Error('未配置平台：' + key + '（只支持番茄小说 / 七猫中文网）');
   let baseUrl = cfg.baseUrl;
-  if (key === 'mock') { baseUrl = await ensureMock(); }
 
   const existing = Array.from(browser.tabs.values()).find(t => t.site === key);
   let tab = existing;
@@ -307,7 +292,6 @@ function registerIpc() {
     projects: ctx.projects.list(),
     aiMode: ctx.ai.mode,
     apiReady: ctx.ai.apiReady,
-    mockUrl: mockHost && mockHost.server ? mockHost.url() : '',
   }));
 
   handle('settings:get', () => ctx.settings.get());
@@ -334,6 +318,39 @@ function registerIpc() {
   });
   handle('settings:set', (patch) => { ctx.settings.patch(patch); send('settings:changed', ctx.settings.get()); return ctx.settings.get(); });
   handle('settings:reset', () => ctx.settings.reset());
+
+  // 设置导出 / 导入（换电脑时不用重新填一遍 API Key 和选择器）
+  handle('settings:export', async () => {
+    const r = await dialog.showSaveDialog(mainWindow, {
+      title: '导出设置',
+      defaultPath: path.join(app.getPath('documents'), '墨引设置-' + new Date().toISOString().slice(0, 10) + '.json'),
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (r.canceled || !r.filePath) return { saved: false };
+    const raw = ctx.settings.get();
+    // 导出默认带上密钥（用户自己导出的文件），但明确标注
+    const out = JSON.parse(JSON.stringify(raw));
+    out.__note = '这是墨引的设置导出文件，包含 API Key，请勿外传';
+    fs.writeFileSync(r.filePath, JSON.stringify(out, null, 2), 'utf8');
+    return { saved: true, file: r.filePath };
+  });
+
+  handle('settings:import', async () => {
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: '导入设置',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile'],
+    });
+    if (r.canceled || !r.filePaths.length) return { imported: false };
+    const text = fs.readFileSync(r.filePaths[0], 'utf8');
+    let data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error('文件不是合法的 JSON'); }
+    if (!data || typeof data !== 'object') throw new Error('文件内容不是设置对象');
+    delete data.__note;
+    ctx.settings.patch(data);
+    send('settings:changed', ctx.settings.get());
+    return { imported: true, engine: data.engine || null };
+  });
 
   handle('project:list', () => ctx.projects.list());
   handle('project:create', (p) => ctx.projects.create(p && p.name));
@@ -367,7 +384,6 @@ function registerIpc() {
   handle('browser:open', async (p) => {
     const site = p.site || 'browse';
     let url = p.url || 'about:blank';
-    if (site === 'mock') url = (await ensureMock()) + (p.path || '/');
     if (site === 'fanqie') url = ctx.settings.get('sites.fanqie.baseUrl') + ctx.settings.get('sites.fanqie.loginPath');
     if (site === 'qimao') url = ctx.settings.get('sites.qimao.baseUrl') + ctx.settings.get('sites.qimao.loginPath');
     const tab = browser.create({ url, site, partition: 'persist:' + site, title: site });
@@ -447,6 +463,41 @@ function registerIpc() {
     const words = (payload && payload.keywords) || ['墨引自检', '未命名草稿', '测试'];
     const res = await drv.cleanDrafts(words);
     return res;
+  });
+
+  // 一键重传：只挑失败的章节重新上传
+  handle('publish:retryFailed', async (payload) => {
+    const pid = payload && payload.projectId;
+    const p = pid ? ctx.projects.get(pid) : null;
+    if (!p) throw new Error('请先选择作品');
+    const failed = (p.chapters || []).filter(function (c) {
+      return c && c.content && (c.status === 'failed' || (c.error && c.status !== 'published'));
+    });
+    if (!failed.length) return { count: 0, job: null };
+    const job = deps.runner.create({
+      type: 'publish',
+      projectId: pid,
+      platform: (payload && payload.platform) || (p.run && p.run.platform) || 'fanqie',
+      chaptersPerRun: failed.length,
+      onlyFailed: true,
+      createBook: false,
+      fillBookMeta: false,
+    });
+    return { count: failed.length, job: deps.runner.serialize(job) };
+  });
+
+  // 失败章节统计（界面上的角标用）
+  handle('publish:failedCount', async (payload) => {
+    const pid = payload && payload.projectId;
+    const p = pid ? ctx.projects.get(pid) : null;
+    if (!p) return { failed: 0, total: 0, published: 0 };
+    const list = p.chapters || [];
+    return {
+      failed: list.filter(function (c) { return c && c.status === 'failed'; }).length,
+      total: list.length,
+      published: list.filter(function (c) { return c && c.status === 'published'; }).length,
+      pending: list.filter(function (c) { return c && c.content && c.status !== 'published'; }).length,
+    };
   });
 
   // 后台运行开关
@@ -642,20 +693,6 @@ function registerIpc() {
 
   handle('db:openWindow', () => { createDbWindow(); return true; });
   handle('app:openExternal', (url) => { shell.openExternal(url); return true; });
-  handle('app:mockToggle', async (on) => {
-    if (on) { const u = await ensureMock(); return { running: true, url: u }; }
-    if (mockHost) { mockHost.stop(); }
-    return { running: false, url: '' };
-  });
-  handle('app:mockReset', async () => { if (mockHost) { mockHost.reset(); return true; } return false; });
-  handle('app:readImage', (fp) => {
-    try {
-      if (!fp || !fs.existsSync(fp)) return '';
-      const buf = fs.readFileSync(fp);
-      return 'data:image/png;base64,' + buf.toString('base64');
-    } catch (e) { return ''; }
-  });
-  handle('app:mockState', async () => (mockHost ? mockHost.state : null));
   handle('app:logs', () => ctx.logger.tail(200));
   handle('cover:pick', async () => {
     const r = await dialog.showOpenDialog(mainWindow, {
@@ -1510,7 +1547,6 @@ app.whenReady().then(async () => {
       openManual: () => { try { shell.openExternal('https://github.com/jianbaobao/NovelStudio#readme'); } catch (e) {} },
     });
   } catch (e) { /* 菜单失败不影响主流程 */ }
-  ensureMock().catch(() => {});
   if (process.argv.some((a) => a === '--e2e' || a === '--e2e-picker')) {
     const os = require('os');
     const outFile = path.join(os.tmpdir(), 'ns-e2e-result.json');
@@ -1548,7 +1584,7 @@ app.whenReady().then(async () => {
         if (level >= 3 && message) consoleErrors.push(String(message).slice(0, 200));
       });
       mainWindow.webContents.once('did-finish-load', () => {
-        runE2E({ app: app, mainWindow: mainWindow, ctx: ctx, getMock: () => mockHost, browser: browser, ensureMock: ensureMock })
+        runE2E({ app: app, mainWindow: mainWindow, ctx: ctx, browser: browser })
           .then((r) => {
             clearTimeout(watchdog);
             // 渲染进程报错 → 判定不通过（便于尽早发现界面回归）
@@ -1583,4 +1619,13 @@ app.on('window-all-closed', () => {
   if (noTray || !backgroundEnabled()) { if (!isMac) app.quit(); }
 });
 app.on('before-quit', () => { isQuitting = true; });
-app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (mockHost) mockHost.stop(); } catch (e) {} });
+
+// 未捕获异常不能只留在控制台：写进日志文件，用户导出日志时能看到根因
+function logCrash(kind, err) {
+  const msg = '[' + kind + '] ' + (err && err.stack ? err.stack : String(err));
+  try { if (ctx && ctx.logger) ctx.logger.error('crash', msg.slice(0, 2000)); } catch (e) {}
+  console.error('NS_CRASH ' + msg);
+}
+process.on('uncaughtException', (e) => logCrash('uncaught', e));
+process.on('unhandledRejection', (e) => logCrash('rejection', e));
+app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} });

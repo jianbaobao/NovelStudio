@@ -42,7 +42,7 @@ const DEFAULTS = {
     speed: 1.8,
   },
   publish: {
-    platform: 'mock',
+    platform: 'fanqie',
     cover: '',
     autoPublish: true,
     saveDraftFirst: false,
@@ -57,21 +57,6 @@ const DEFAULTS = {
     chapterTimeoutMs: 540000,
   },
   sites: {
-    mock: {
-      enabled: true,
-      name: '沙盒演练站',
-      baseUrl: 'http://127.0.0.1:7788',
-      loginPath: '/login',
-      workbenchPath: '/author',
-      createEntry: ['创建作品', '新建作品'],
-      selectors: {
-        bookName: '#bookName',
-        synopsis: '#synopsis',
-        protagonist: '#protagonist',
-        tags: '#tags',
-        createSubmit: '#createBook',
-      },
-    },
     fanqie: {
       enabled: true,
       name: '番茄小说',

@@ -250,7 +250,10 @@ select.input { cursor: pointer; }
 .chapter-item:hover { border-color: #2c3448; background: #171b27; }
 .chapter-item.active { border-color: rgba(124, 92, 255, .55); background: rgba(124, 92, 255, .1); }
 .chapter-item .ci-title { font-size: 12.8px; margin-bottom: 4px; }
-.chapter-item .ci-meta { font-size: 11px; color: var(--muted); display: flex; gap: 8px; }
+.chapter-item .ci-meta { font-size: 11px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.ci-retry { font-size: 11px; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+.ci-retry:hover { border-color: var(--accent); color: var(--accent); }
+.ci-retry:disabled { opacity: .5; cursor: default; }
 .chapter-editor { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
 .chapter-title { font-size: 15px; font-weight: 600; }
 .chapter-body { flex: 1; min-height: 260px; line-height: 2.05; font-size: 14px; }

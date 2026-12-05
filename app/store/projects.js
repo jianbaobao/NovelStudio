@@ -37,7 +37,7 @@ function emptyProject(name) {
       chaptersPerRun: 3,
       targetWordsPerChapter: 2600,
       autoPublish: false,
-      platform: 'mock',
+      platform: 'fanqie',
       startChapter: 1,
     },
     stats: { plannedChapters: 0, writtenChapters: 0, publishedChapters: 0, totalWords: 0 },

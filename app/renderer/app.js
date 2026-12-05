@@ -176,7 +176,7 @@ function renderProject() {
     }
     tsEl.value = v;
   }
-  $('#platform').value = p.run.platform || 'mock';
+  $('#platform').value = p.run.platform || 'fanqie';
   $('#autoPublish').checked = !!p.run.autoPublish;
 
   $('#metaTitle').value = p.meta.title || '';
@@ -226,15 +226,36 @@ function renderChapters() {
   list.innerHTML = visible.map(c => {
     const statusMap = { draft: ['草稿', ''], written: ['已写', ''], published: ['已发布', 'ok'], failed: ['失败', 'fail'] };
     const s = statusMap[c.status] || ['草稿', ''];
-    return '<div class="chapter-item' + (c.index === state.chapterIndex ? ' active' : '') + '" data-index="' + c.index + '">' +
+    const errTip = c.status === 'failed' && c.error ? ' title="' + escapeHtml(String(c.error).slice(0, 120)) + '"' : '';
+    const retryBtn = c.status === 'failed' ? '<button class="ci-retry" data-retry="' + c.index + '" title="只重传这一章">重传</button>' : '';
+    return '<div class="chapter-item' + (c.index === state.chapterIndex ? ' active' : '') + '" data-index="' + c.index + '"' + errTip + '>' +
       '<div class="ci-title">第' + c.index + '章 ' + escapeHtml(String(c.title || '').replace(/^\s*第[0-9一二三四五六七八九十百千]+章[\s　:：、.·-]*/, '') || '未命名') + '</div>' +
-      '<div class="ci-meta"><span>' + (c.words || 0) + ' 字</span><span class="chip-status ' + s[1] + '">' + s[0] + '</span></div></div>';
+      '<div class="ci-meta"><span>' + (c.words || 0) + ' 字</span><span class="chip-status ' + s[1] + '">' + s[0] + '</span>' + retryBtn + '</div></div>';
   }).join('');
   $$('.chapter-item', list).forEach(el => {
-    el.onclick = async () => {
+    el.onclick = async (ev) => {
+      // 点「重传」按钮时不要切章
+      if (ev && ev.target && ev.target.dataset && ev.target.dataset.retry) return;
       if (state.dirty) await saveChapter(true);
       state.chapterIndex = Number(el.dataset.index);
       renderChapters();
+    };
+  });
+  $$('.ci-retry', list).forEach(btn => {
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      const idx = Number(btn.dataset.retry);
+      if (!state.project) return;
+      btn.disabled = true; btn.textContent = '…';
+      try {
+        await invoke('job:create', {
+          type: 'publish', projectId: state.project.id,
+          platform: ($('#platform') || {}).value,
+          chaptersPerRun: 1, onlyIndex: idx, createBook: false, fillBookMeta: false,
+        });
+        toast('开始重传第 ' + idx + ' 章', 'ok');
+        startJobTicker();
+      } catch (e) { toast('重传失败：' + e.message, 'err'); btn.disabled = false; btn.textContent = '重传'; }
     };
   });
   const cur = p.chapters.find(c => c.index === state.chapterIndex);
@@ -429,13 +450,25 @@ function onJobUpdate(job) {
   }
 }
 
+let previewRaf = 0;
+let pendingPreview = null;
 function onJobEvent(evt) {
   const e = evt.event;
   if (!e) return;
   if (e.type === 'chapter:delta') {
-    const box = $('#livePreview');
-    box.textContent = '第' + e.index + '章 · ' + e.chars + ' 字\n\n' + e.text;
-    box.scrollTop = box.scrollHeight;
+    // 写作时事件很密（≈15 次/秒）：用 rAF 合并成每帧一次，避免反复强制重排拖慢界面
+    pendingPreview = { index: e.index, chars: e.chars, text: e.text };
+    if (!previewRaf) {
+      previewRaf = requestAnimationFrame(function () {
+        previewRaf = 0;
+        const d = pendingPreview;
+        if (!d) return;
+        const box = $('#livePreview');
+        if (!box) return;
+        box.textContent = '第' + d.index + '章 · ' + d.chars + ' 字\n\n' + d.text;
+        box.scrollTop = box.scrollHeight;
+      });
+    }
   } else if (e.type === 'chapter:done') {
     const u = e.usage;
     toast('第' + e.index + '章生成完成（' + e.words + ' 字' + (u ? ' · ' + fmtNum(u.completionTokens) + ' tok · ' + u.tps + ' tok/s' : '') + '）', 'ok');
@@ -459,12 +492,25 @@ function onJobEvent(evt) {
   }
 }
 
+let refreshTimer = 0;
+let refreshing = null;
 async function refreshProject() {
   if (!state.project) return;
-  const p = await invoke('project:get', state.project.id);
-  if (p) { state.project = p; renderProject(); }
-  state.projects = await invoke('project:list');
-  renderProjects();
+  // 合并抖动：1 秒内多次请求只刷新一次，避免章节完成瞬间连续重绘
+  if (refreshing) return refreshing;
+  if (refreshTimer) return;
+  refreshing = (async function () {
+    const p = await invoke('project:get', state.project.id);
+    if (p) { state.project = p; renderProject(); }
+    state.projects = await invoke('project:list');
+    renderProjects();
+    if (typeof window.__refreshRetryBadge === 'function') { try { window.__refreshRetryBadge(); } catch (e) {} }
+  })().finally(function () {
+    refreshing = null;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(function () { refreshTimer = 0; }, 900);
+  });
+  return refreshing;
 }
 
 /* ---------------- 设置 ---------------- */
@@ -486,6 +532,9 @@ function fillSettings() {
   $('#pubRetry').value = s.publish.retry;
   $('#pubGap').value = s.publish.chapterGapMs;
   $('#pubStop').value = String(s.publish.stopOnError);
+  if ($('#pubAutoRetry')) $('#pubAutoRetry').value = String(s.publish.autoRetryFailed !== false);
+  if ($('#pubRetryBudget')) $('#pubRetryBudget').value = Math.round((s.publish.retryBudgetMs || 300000) / 60000);
+  if ($('#pubChapterTimeout')) $('#pubChapterTimeout').value = Math.round((s.publish.chapterTimeoutMs || 540000) / 60000);
   $('#dataDir').textContent = state.init ? state.init.dataDir : '—';
   $('#useRefs').checked = s.writing.useTrainingRefs !== false;
   updateEngineBadge();
@@ -532,6 +581,9 @@ async function saveSettings() {
       retry: Number($('#pubRetry').value) || 0,
       chapterGapMs: Number($('#pubGap').value) || 2000,
       stopOnError: $('#pubStop').value === 'true',
+      autoRetryFailed: !$('#pubAutoRetry') || $('#pubAutoRetry').value === 'true',
+      retryBudgetMs: (Number($('#pubRetryBudget') ? $('#pubRetryBudget').value : 0) || 5) * 60000,
+      chapterTimeoutMs: (Number($('#pubChapterTimeout') ? $('#pubChapterTimeout').value : 0) || 9) * 60000,
     },
     writing: { useTrainingRefs: $('#useRefs').checked },
   };
@@ -729,7 +781,7 @@ async function obStep2Next() {
   try {
     await invoke('job:create', {
       type: 'plan', projectId: project.id, chaptersPerRun: 3,
-      targetWords: 2600, platform: ($('#platform') || {}).value || 'mock',
+      targetWords: 2600, platform: ($('#platform') || {}).value || 'fanqie',
       autoPublish: false, direction: dir, outlineCount: 12,
     });
     $('#obSummary').textContent = '作品《' + name + '》已创建，设定与大纲正在生成，稍等几秒就能在「设定」页看到。';
@@ -738,17 +790,15 @@ async function obStep2Next() {
   }
 }
 
-async function obRunSandbox() {
+/** 新手引导：先写一章看效果（只写不发，绝不会碰平台） */
+async function obWriteFirstChapter() {
   hideOnboard(true);
-  setBrowserOpen(true);
-  if (state.project) {
-    await startJob({
-      type: 'autopilot', projectId: state.project.id, chaptersPerRun: 1, batchSize: 1,
-      targetWords: 2200, platform: 'mock', autoPublish: true, fillBookMeta: true,
-      typingSpeed: (state.settings && state.settings.typing.speed) || 1,
-      direction: $('#direction').value || state.project.direction,
-    });
-  }
+  if (!state.project) { toast('请先创建作品', 'err'); return; }
+  await startJob({
+    type: 'write', projectId: state.project.id, chaptersPerRun: 1, batchSize: 1,
+    targetWords: 2200, autoPublish: false, fillBookMeta: false,
+    direction: $('#direction').value || state.project.direction,
+  });
 }
 
 /* ---------------- 发布前体检 ---------------- */
@@ -1468,7 +1518,7 @@ function bind() {
     $('#obPull').onclick = obPullModels;
     $('#obBack2').onclick = function () { ob.step = 1; renderObStep(); };
     $('#obNext2').onclick = obStep2Next;
-    $('#obRunSandbox').onclick = obRunSandbox;
+    $('#obRunSandbox').onclick = obWriteFirstChapter;
     $('#obRunStudio').onclick = function () { hideOnboard(true); };
     $$('#obChips .chip').forEach(function (c) {
       c.onclick = function () { $('#obDirection').value = c.dataset.dir; };
@@ -1510,9 +1560,9 @@ function bind() {
 
   $('#btnOpenFanqie').onclick = () => openSite('fanqie');
   $('#btnOpenQimao').onclick = () => openSite('qimao');
-  $('#btnOpenMock').onclick = () => openSite('mock');
+  if ($('#btnOpenMock')) $('#btnOpenMock').hidden = true;
   $('#btnBrowserDevtools').onclick = () => invoke('browser:devtools');
-  $('#btnMockReset').onclick = async () => { await invoke('app:mockReset'); toast('沙盒数据已重置', 'ok'); };
+  if ($('#btnMockReset')) $('#btnMockReset').hidden = true;
 
   $('#btnGo').onclick = () => { const u = $('#urlInput').value.trim(); if (u) invoke('browser:navigate', u); };
   $('#urlInput').onkeydown = (e) => { if (e.key === 'Enter') { const u = $('#urlInput').value.trim(); if (u) invoke('browser:navigate', u); } };
@@ -1562,7 +1612,7 @@ async function boot() {
   if (bm) bm.onchange = () => invoke('settings:set', { writing: { batchMode: bm.value } }).catch(() => {});
   switchView(state.settings.ui.lastView || 'studio');
   setBrowserOpen(!!state.settings.ui.browserOpen);
-  $('#sbMock').textContent = state.init.mockUrl ? ('沙盒 ' + state.init.mockUrl) : '沙盒未启动';
+  if ($('#sbMock')) $('#sbMock').hidden = true;
 
   state.sessionUsage = loadSessionUsage();
   renderSessionUsage();
@@ -1774,6 +1824,73 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
       toast(el.checked ? '已开启后台运行：点 × 会隐藏到托盘，任务继续' : '已关闭后台运行：点 × 将直接退出', 'ok');
       el.checked = !!(st && st.enabled);
     } catch (e) { toast('设置失败：' + e.message, 'err'); }
+  };
+})();
+
+
+/* ================== 一键重传失败章节 ================== */
+(function initRetryFailed() {
+  const btn = document.getElementById('btnRetryFailed');
+  const badge = document.getElementById('retryFailedBadge');
+  if (!btn) return;
+
+  async function refreshBadge() {
+    if (!state.project) { if (badge) badge.hidden = true; return; }
+    try {
+      const st = await invoke('publish:failedCount', { projectId: state.project.id });
+      const n = (st && st.failed) || 0;
+      if (badge) {
+        badge.textContent = String(n);
+        badge.hidden = n === 0;
+      }
+      btn.disabled = n === 0;
+      btn.title = n > 0 ? ('有 ' + n + ' 章失败，点击只重传这些章节') : '没有失败的章节';
+    } catch (e) {}
+  }
+  window.__refreshRetryBadge = refreshBadge;
+  refreshBadge();
+
+  btn.onclick = async function () {
+    if (!state.project) { toast('请先选择作品', 'err'); return; }
+    btn.disabled = true;
+    try {
+      const r = await invoke('publish:retryFailed', {
+        projectId: state.project.id,
+        platform: ($('#platform') || {}).value,
+      });
+      if (!r || !r.count) { toast('没有需要重传的章节', 'ok'); return; }
+      toast('开始重传 ' + r.count + ' 章', 'ok');
+      appendJobLog('开始重传失败的 ' + r.count + ' 章', 'info');
+      startJobTicker();
+    } catch (e) {
+      toast('重传失败：' + e.message, 'err');
+    } finally {
+      setTimeout(refreshBadge, 1200);
+    }
+  };
+})();
+
+
+/* ================== 设置导入导出 ================== */
+(function initSettingsIO() {
+  const ex = document.getElementById('btnExportSettings');
+  const im = document.getElementById('btnImportSettings');
+  if (ex) ex.onclick = async function () {
+    try {
+      const r = await invoke('settings:export', {});
+      if (r && r.saved) toast('已导出到 ' + r.file, 'ok');
+    } catch (e) { toast('导出失败：' + e.message, 'err'); }
+  };
+  if (im) im.onclick = async function () {
+    try {
+      const r = await invoke('settings:import', {});
+      if (r && r.imported) {
+        state.settings = await invoke('settings:get');
+        fillSettings();
+        updateEngineBadge();
+        toast('设置已导入', 'ok');
+      }
+    } catch (e) { toast('导入失败：' + e.message, 'err'); }
   };
 })();
 

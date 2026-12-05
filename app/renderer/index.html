@@ -55,6 +55,7 @@
           <h1>创作台</h1>
           <div class="head-actions">
             <button class="btn ghost" id="btnPlan"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg>生成设定与大纲</button>
+            <button class="btn ghost" id="btnRetryFailed" title="只重新上传上次失败的章节"><svg viewBox="0 0 24 24"><use href="#i-upload"/></svg>重传失败<span id="retryFailedBadge" class="chip-status" hidden>0</span></button>
             <button class="btn primary" id="btnAutopilot"><svg viewBox="0 0 24 24"><use href="#i-play"/></svg>自动创作 + 上架</button>
           </div>
         </div>
@@ -123,7 +124,6 @@
               <div class="field">
                 <label>发布平台</label>
                 <select id="platform" class="input">
-                  <option value="mock">沙盒演练站（安全）</option>
                   <option value="fanqie">番茄小说</option>
                   <option value="qimao">七猫中文网</option>
                 </select>
@@ -241,7 +241,7 @@
           <div class="head-actions">
             <button class="btn ghost" id="btnOpenFanqie">番茄作家助手</button>
             <button class="btn ghost" id="btnOpenQimao">七猫作家助手</button>
-            <button class="btn ghost" id="btnOpenMock">沙盒站点</button>
+           
           </div>
         </div>
         <div class="view-scroll">
@@ -250,7 +250,7 @@
             <p class="muted">使用右上角「浏览器」按钮显示或隐藏右侧内置浏览器。登录状态会被持久保存，下次启动无需重复登录。</p>
             <div class="row-actions">
               <button class="btn ghost" id="btnBrowserDevtools">打开 DevTools</button>
-              <button class="btn ghost" id="btnMockReset">重置沙盒数据</button>
+             
             </div>
           </div>
         </div>
@@ -333,14 +333,23 @@
               <div class="field"><label>失败重试</label><input class="input" id="pubRetry" type="number" min="0" max="5"></div>
               <div class="field"><label>章节间隔 (ms)</label><input class="input" id="pubGap" type="number"></div>
               <div class="field"><label>完成后</label><select class="input" id="pubStop"><option value="true">遇错停止</option><option value="false">跳过继续</option></select></div>
+              <div class="field"><label>失败自动补传</label><select class="input" id="pubAutoRetry"><option value="true">开启</option><option value="false">关闭</option></select></div>
+              <div class="field"><label>补传时间上限 (分钟)</label><input class="input" id="pubRetryBudget" type="number" min="1" max="60"></div>
+              <div class="field"><label>单章超时 (分钟)</label><input class="input" id="pubChapterTimeout" type="number" min="1" max="60"></div>
+              <div class="field"><label>设置迁移</label>
+                <div style="display:flex;gap:8px">
+                  <button class="btn ghost small" id="btnExportSettings" type="button">导出</button>
+                  <button class="btn ghost small" id="btnImportSettings" type="button">导入</button>
+                </div>
+              </div>
             </div>
+            <div class="hint" style="margin-top:8px">补传只重发失败的章节，不会重发已成功的；单章超时用于防止一章卡死拖住整本。</div>
           </div>
           <div class="card">
             <div class="card-head"><h2>平台与选择器</h2><span class="hint">留空时用启发式定位；「录制」后在右侧浏览器点选元素即可绑定</span></div>
             <div class="site-tabs" id="siteTabs">
               <button class="site-tab active" data-site="fanqie">番茄小说</button>
               <button class="site-tab" data-site="qimao">七猫中文网</button>
-              <button class="site-tab" data-site="mock">沙盒演练站</button>
             </div>
             <div class="grid-2">
               <div class="field"><label>站点名称</label><input class="input" id="siteName"></div>
@@ -443,7 +452,7 @@
     <div class="sb-left"><span class="sb-dot"></span><span id="statusText">就绪</span></div>
     <div class="sb-right">
       <span id="sbProject" class="muted">—</span>
-      <span id="sbMock" class="muted">沙盒未启动</span>
+      <span class="muted">仅支持真实平台：番茄小说 / 七猫中文网</span>
       <span id="sbUsage" class="sb-usage" title="本次会话累计 token 用量">累计 <b>0</b> tok</span>
       <button id="sbVersion" class="sb-ver" title="检查更新">v1.0.0</button>
     </div>
@@ -515,8 +524,8 @@
       <p class="hint" id="obSummary">作品已创建，正在生成设定与大纲…</p>
       <div class="ob-cards">
         <button class="ob-card" id="obRunSandbox">
-          <b>在沙盒里试跑（推荐）</b>
-          <span>用本地沙盒作家后台走完整流程：AI 写 1 章 → 内置浏览器逐字敲进去 → 发布。不会碰任何真实平台。</span>
+          <b>先写一章不发布（推荐）</b>
+          <span>AI 写 1 章给你看效果，只写在本地，不碰平台。满意了再上架。</span>
         </button>
         <button class="ob-card" id="obRunStudio">
           <b>直接进创作台</b>

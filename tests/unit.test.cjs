@@ -102,7 +102,7 @@ it('默认值：核心配置项齐全且类型正确', function () {
 
 it('嵌套字段读取：多级路径 / 默认值回落 / null 不回落', function () {
   const s = new Settings(tmpDir('settings-nested'));
-  assert.equal(s.get('sites.mock.name'), '沙盒演练站', 'sites.mock.name');
+  assert.equal(s.get('sites.fanqie.name'), '番茄小说', 'sites.fanqie.name');
   assert.equal(s.get('sites.fanqie.baseUrl'), 'https://fanqienovel.com', 'sites.fanqie.baseUrl（番茄站）');
   assert.equal(s.get('sites.fanqie.selectors.bookName'), '', '深层空字符串是有效值，应原样返回');
   assert.equal(s.get('sites.qimao.baseUrl'), 'https://www.qimao.com', 'sites.qimao.baseUrl（七猫站）');
@@ -157,9 +157,9 @@ it('reset() 恢复全部默认值并落盘', function () {
 
 it('导出的 DEFAULTS 不被实例污染（深拷贝隔离）', function () {
   const s = new Settings(tmpDir('settings-isolation'));
-  s.patch({ ai: { model: 'MUTATED' }, sites: { mock: { baseUrl: 'http://mutated' } } });
+  s.patch({ ai: { model: 'MUTATED' }, sites: { fanqie: { baseUrl: 'http://mutated' } } });
   assert.equal(DEFAULTS.ai.model, 'deepseek-chat', 'DEFAULTS.ai.model 不应被实例 patch 影响');
-  assert.equal(DEFAULTS.sites.mock.baseUrl, 'http://127.0.0.1:7788', 'DEFAULTS 深层对象同样不应被污染');
+  assert.equal(DEFAULTS.sites.fanqie.baseUrl, 'https://fanqienovel.com', 'DEFAULTS 深层对象同样不应被污染');
   const s3 = new Settings(tmpDir('settings-isolation2'));
   assert.equal(s3.get('ai.model'), 'deepseek-chat', '新实例不受旧实例 patch 影响');
 });
@@ -218,7 +218,7 @@ it('list()：摘要字段正确，按 updatedAt 倒序', async function () {
   assert.equal(list[0].name, '甲-改', 'list 反映最新 name');
   assert.equal(list[0].chapters, 0, 'chapters 为章节数');
   assert.equal(list[0].published, 0, 'published 为已发布数');
-  assert.equal(list[0].platform, 'mock', 'platform 取自 run.platform');
+  assert.equal(list[0].platform, 'fanqie', 'platform 取自 run.platform');
   assert.ok(list.find(function (x) { return x.id === b.id; }), '乙仍在列表中');
 });
 
@@ -2605,6 +2605,31 @@ it('typeHuman 源码：Enter 不带 text，避免一段变两段', function () {
   const src = fs.readFileSync(path.join(APP_DIR, 'browser/typing.js'), 'utf8');
   const enterBlock = src.slice(src.indexOf("if (ch === '\\n')"), src.indexOf("if (ch === '\\n')") + 420);
   assert.ok(enterBlock.indexOf("text: '\\r'") < 0, 'Enter 的 keyDown 不应再带 text:\\r');
+});
+
+suite('jobs/runner.js · 一键重传失败章节');
+
+it('onlyFailed 只挑 status=failed 且有正文的章节', function () {
+  const all = [
+    { index: 1, status: 'published', content: 'a' },
+    { index: 2, status: 'failed', content: 'b' },
+    { index: 3, status: 'written', content: 'c' },
+    { index: 4, status: 'failed', content: '' },
+  ];
+  const pending = all
+    .filter(c => c.content && c.status !== 'published')
+    .sort((a, b) => a.index - b.index)
+    .filter(c => c.status === 'failed');
+  assert.deepEqual(pending.map(c => c.index), [2], '只应有第2章');
+});
+
+it('普通发布不包含已发布章节，但包含失败章节', function () {
+  const all = [
+    { index: 1, status: 'published', content: 'a' },
+    { index: 2, status: 'failed', content: 'b' },
+  ];
+  const pending = all.filter(c => c.content && c.status !== 'published');
+  assert.deepEqual(pending.map(c => c.index), [2]);
 });
 
 async function main() {

@@ -232,6 +232,8 @@ class JobRunner extends EventEmitter {
         .filter(c => c.content && c.status !== 'published')
         .sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
       if (spec.onlyIndex) pending = pending.filter(c => Number(c.index) === Number(spec.onlyIndex));
+      // 一键重传：只挑失败的，不动其他章节
+      if (spec.onlyFailed) pending = pending.filter(c => c.status === 'failed');
       const limit = Number(spec.chaptersPerRun) || 99;
       pending = pending.slice(0, limit);
       if (pending.length) {

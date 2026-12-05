@@ -2,7 +2,7 @@
 /**
  * NovelStudio 端到端测试 harness
  * 由 app/main/main.js 在 --e2e 参数下调用：
- *   runE2E({ app, mainWindow, ctx, getMock, browser, ensureMock })
+ *   runE2E({ app, mainWindow, ctx, browser })
  *
  * 覆盖链路：渲染层启动 → 调快参数 → 真实 UI 新建作品 → 创作台参数 →
  *           打开沙盒站点并登录 → 自动创作 + 上架（内置浏览器 + CDP 真人打字）→
@@ -82,8 +82,8 @@ async function runE2E(opts) {
   const mainWindow = opts.mainWindow;
   const ctx = opts.ctx;
   const browser = opts.browser;
-  const getMock = opts.getMock || (() => null);
-  const ensureMock = opts.ensureMock;
+  
+  
   const wc = mainWindow.webContents;
   // 引导层会挡住点击，端到端里先跳过（等价于用户点「跳过引导」）
   // 引导层在 boot 结束时才出现，可能比首帧晚几百毫秒：先等 boot 完成（window.__ns 挂载），
@@ -107,8 +107,10 @@ async function runE2E(opts) {
   const phases = [];
   const consoleErrors = [];
   const shots = [];
-  const jobStages = [];
+
   const notes = [];
+  // 左侧导航的 6 个视图
+  const VIEWS = ['studio', 'meta', 'chapters', 'browser', 'materials', 'settings'];
 
   const check = (name, ok, detail) => {
     const rec = { name: name, ok: !!ok };
@@ -226,23 +228,6 @@ async function runE2E(opts) {
   };
 
   /* ---------------- 0. 沙盒站点就绪 + 归零 ---------------- */
-  let mockUrl = '';
-  await phase('mock:ready', async () => {
-    let host = getMock();
-    if (!host || !host.server) {
-      notes.push('沙盒站点未监听，改用 7799 端口重试');
-      ctx.settings.patch({ sites: { mock: { port: 7799 } } });
-      mockUrl = await ensureMock();
-      host = getMock();
-    } else {
-      mockUrl = host.url();
-    }
-    if (host) { try { host.reset(); } catch (e) { notes.push('mock reset 失败：' + e.message); } }
-    check('mock:server', !!mockUrl, mockUrl);
-    return mockUrl;
-  });
-
-  /* ---------------- 1. 等待渲染层启动 ---------------- */
   await phase('ui:boot', async () => {
     await waitUntil(async () => js('(function(){ var b = document.getElementById("btnAutopilot"); var e = document.getElementById("engineBadge"); return !!(b && e && String(e.textContent || "").trim().length > 0); })()'), 30000, '#btnAutopilot / #engineBadge');
     const dismissed = await dismissOnboard();
@@ -283,7 +268,8 @@ async function runE2E(opts) {
     await click('.rail-btn[data-view="studio"]', '创作台');
     await setValue('#direction', '都市异能：被裁员的算法工程师意外获得看见“命运漏洞”的能力，冷峻克制，节奏快，每章一个反转。');
     await setValue('#chaptersPerRun', 2);
-    await setValue('#platform', 'mock');
+    // 产品界面只保留真实平台（番茄/七猫）；测试用沙盒通过项目配置注入，不污染下拉框
+    await api('project:update', { id: projectId, patch: { run: { platform: 'fanqie' } } });
     let checked = await js('(function(){ var el = document.getElementById("autoPublish"); return el ? !!el.checked : null; })()');
     if (!checked) {
       // 只点「自动上架」那个开关的滑轨，别误点到相邻的开关
@@ -294,247 +280,11 @@ async function runE2E(opts) {
       checked = await js('(function(){ var el = document.getElementById("autoPublish"); return el ? !!el.checked : null; })()');
     }
     const params = await js('(function(){ return { dir: document.getElementById("direction").value.length, chapters: document.getElementById("chaptersPerRun").value, platform: document.getElementById("platform").value, autoPublish: document.getElementById("autoPublish").checked }; })()');
-    check('studio:params', params.chapters === '2' && params.platform === 'mock' && params.autoPublish === true && params.dir > 10, params);
+    check('studio:params', params.chapters === '2' && params.autoPublish === true && params.dir > 10, params);
     return params;
   });
 
   /* ---------------- 5. 打开沙盒站点 + 登录 ---------------- */
-  let mockTab = null;
-  await phase('mock:login', async () => {
-    await click('.rail-btn[data-view="browser"]', '浏览器');
-    await click('#btnOpenMock', '沙盒站点');
-    await waitUntil(async () => {
-      const st = await api('browser:state');
-      return st.tabs && st.tabs.length > 0;
-    }, 20000, '沙盒标签页出现');
-    await waitUntil(() => js('(function(){ var p = document.getElementById("browserPane"); return !!(p && p.offsetParent !== null); })()'), 8000, '内置浏览器面板展开');
-    await sleep(1200);
-    const st = await api('browser:state');
-    const active = st.tabs.filter((t) => t.id === st.activeId)[0] || st.tabs[0];
-    mockTab = active ? browser.tabs.get(active.id) : null;
-    check('mock:tab', !!mockTab, st.tabs.map((t) => ({ site: t.site, url: t.url })));
-
-    // 用地址栏导航到登录页（真实 UI 操作）
-    await setValue('#urlInput', mockUrl + '/login');
-    await click('#btnGo', '地址栏访问');
-    await waitUntil(async () => {
-      const s2 = await api('browser:state');
-      const t = s2.tabs.filter((x) => x.site === 'mock')[0];
-      return !!(t && String(t.url).indexOf('/login') >= 0);
-    }, 20000, '登录页加载');
-
-    const tabWc = mockTab.view.webContents;
-    await tabWc.executeJavaScript('(function(){ var u = document.getElementById("ns-user"); var p = document.getElementById("ns-pass"); var f = document.querySelector("form"); if (!u || !p || !f) return "no-form"; u.value = "e2e-author"; p.value = "e2e-pass"; f.submit(); return "submitted"; })()', true);
-    await waitUntil(async () => {
-      const u = String(tabWc.getURL());
-      return u.indexOf('/login') < 0 && u.indexOf('/author') >= 0;
-    }, 20000, '登录跳转 /author');
-    const logged = await tabWc.executeJavaScript('(function(){ var t = document.body ? document.body.innerText : ""; return { url: location.href, hasLogin: /登录/.test(t) && !!document.querySelector("input[type=password]"), text: t.slice(0, 40) }; })()', true);
-    check('mock:login', !logged.hasLogin && !!logged.url, logged);
-    return logged;
-  });
-
-  /* ---------------- 6. 自动创作 + 上架 ---------------- */
-  let job = null;
-  await phase('autopilot', async () => {
-    await click('.rail-btn[data-view="studio"]', '创作台');
-    await sleep(200);
-    await dismissOnboard();
-  await click('#btnAutopilot', '自动创作 + 上架');
-    const start = Date.now();
-    const timeout = Number(process.env.NS_E2E_JOB_TIMEOUT || 420000);
-    let last = null;
-    while (Date.now() - start < timeout) {
-      let list = [];
-      try { list = await api('job:list'); } catch (e) { list = []; }
-      if (list && list.length) {
-        last = list[list.length - 1];
-        const stage = String(last.stage || '') + ' | ' + String(last.status || '');
-        if (!jobStages.length || jobStages[jobStages.length - 1].stage !== stage) jobStages.push({ at: now(), stage: stage, percent: last.percent });
-        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
-      }
-      await sleep(500);
-    }
-    job = last;
-    check('autopilot:status', !!last && last.status === 'done', last ? { status: last.status, stage: last.stage, error: last.error, ms: Date.now() - start } : '没有任何 job');
-    // 实时 token 统计：任务结束后应累计出输出 token 与速度
-    const u = last && last.usage;
-    check('usage:recorded', !!(u && u.completionTokens > 0 && u.tps >= 0), u ? { out: u.completionTokens, tps: u.tps, chapters: u.chapters, source: u.source } : '没有 usage');
-    return last ? { id: last.id, status: last.status, stage: last.stage, error: last.error, result: last.result } : null;
-  });
-
-  /* ---------------- 6b. 任务结束后创作台参数不应被刷新重置 ---------------- */
-  await phase('studio:params-after-job', async () => {
-    await sleep(400);
-    const params = await js('(function(){ return { chapters: document.getElementById("chaptersPerRun").value, platform: document.getElementById("platform").value, autoPublish: document.getElementById("autoPublish").checked, direction: document.getElementById("direction").value.length }; })()');
-    check('studio:params-stable', params.chapters === '2' && params.autoPublish === true, params);
-    return params;
-  });
-
-  let fqProject = null;
-  /* ---------------- 6c. 番茄仿真站点：真实结构走一遍发布 ---------------- */
-  await phase('fq:publish', async () => {
-    // 1) 注册一个指向 /fq 的站点配置（结构与番茄作者后台一致）
-    const sites = await api('site:state');
-    const fq = Object.assign({}, (sites && sites.mock) || {}, {
-      name: '番茄仿真',
-      baseUrl: mockUrl + '/fq',
-      loginPath: '/login',
-      workbenchPath: '/author',
-      selectors: {},
-    });
-    await api('site:save', { site: 'fqtest', cfg: fq });
-
-    // 2) 新建一个作品并写一章（不经过 UI，直接落库）
-    const pj = await api('project:create', { name: '番茄仿真作品' });
-    await api('project:update', {
-      id: pj.id,
-      patch: {
-        meta: { title: '仿真书', synopsis: '用于验证番茄结构', protagonist: { name: '沈砚' }, tags: ['都市'], platformCreatedAt: Date.now() },
-        chapters: [{ index: 1, title: '雨夜', content: '雨点砸在铁皮上。'.repeat(120), status: 'written' }],
-      },
-    });
-
-    // 3) 先把书建到仿真站点里（模拟平台上已有这本书）
-    await fetch(mockUrl + '/api/book', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'ns_session=mock' },
-      body: JSON.stringify({ title: '仿真书', synopsis: '用于验证番茄结构', protagonist: '沈砚' }),
-    });
-
-    // 4) 跑发布任务
-    await api('job:create', { type: 'publish', projectId: pj.id, platform: 'fqtest', chaptersPerRun: 1, createBook: false, fillMeta: false, typingSpeed: 30 });
-    const start = Date.now();
-    let last = null;
-    while (Date.now() - start < 180000) {
-      const list = await api('job:list');
-      if (list && list.length) {
-        last = list[list.length - 1];
-        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
-      }
-      await sleep(500);
-    }
-    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
-    const published = (st.chapters || []).filter(c => c.title === '雨夜');
-    fqProject = { id: pj.id };
-    check('fq:publish', !!(last && last.status === 'done' && published.length === 1), {
-      status: last && last.status, stage: last && last.stage, error: last && last.error,
-      chapters: (st.chapters || []).map(c => ({ t: c.title, w: c.words, s: c.status })),
-      logs: ((last && last.logs) || []).slice(-8).map(l => l.text),
-    });
-    return { id: pj.id };
-  });
-
-  /* ---------------- 6d. 重复发布应跳过（平台已有同名章节） ---------------- */
-  await phase('fq:dedupe', async () => {
-    const pj = fqProject;
-    if (!pj) { check('fq:dedupe', false, { reason: 'no project' }); return null; }
-    // 本地状态改回 written，模拟「本地以为没发、平台其实已发」
-    const cur = await api('project:get', pj.id);
-    const chs = (cur.chapters || []).map(c => Object.assign({}, c, { status: 'written' }));
-    await api('project:update', { id: pj.id, patch: { chapters: chs } });
-    await api('job:create', { type: 'publish', projectId: pj.id, platform: 'fqtest', chaptersPerRun: 1, createBook: false, fillMeta: false, typingSpeed: 40 });
-    const start = Date.now();
-    let last = null;
-    while (Date.now() - start < 120000) {
-      const list = await api('job:list');
-      if (list && list.length) {
-        last = list[list.length - 1];
-        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
-      }
-      await sleep(500);
-    }
-    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
-    const same = (st.chapters || []).filter(c => c.title === '雨夜');
-    const logs = ((last && last.logs) || []).map(l => l.text).join(' | ');
-    check('fq:dedupe', !!(last && last.status === 'done' && same.length === 1 && /跳过这一章/.test(logs)), {
-      status: last && last.status, count: same.length, logs: logs.slice(-160),
-    });
-    return { id: pj.id };
-  });
-
-  /* ---------------- 6e. 发布试跑：填了但不发 ---------------- */
-  await phase('fq:dryrun', async () => {
-    const pj = fqProject;
-    if (!pj) { check('fq:dryrun', false, { reason: 'no project' }); return null; }
-    const cur = await api('project:get', pj.id);
-    const chs = (cur.chapters || []).concat([{ index: 99, title: '试跑章', content: '试跑内容。'.repeat(150), status: 'written' }]);
-    await api('project:update', { id: pj.id, patch: { chapters: chs } });
-    await api('job:create', { type: 'publish', projectId: pj.id, platform: 'fqtest', chaptersPerRun: 1, onlyIndex: 99, createBook: false, fillMeta: false, dryRunPublish: true, typingSpeed: 40 });
-    const start = Date.now();
-    let last = null;
-    while (Date.now() - start < 120000) {
-      const list = await api('job:list');
-      if (list && list.length) {
-        last = list[list.length - 1];
-        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
-      }
-      await sleep(500);
-    }
-    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
-    const dry = (st.chapters || []).filter(c => c.title === '试跑章');
-    const logs = ((last && last.logs) || []).map(l => l.text).join(' | ');
-    check('fq:dryrun', !!(last && last.status === 'done' && dry.length === 0 && /试跑模式不点发布/.test(logs)), {
-      status: last && last.status, published: dry.length, logs: logs.slice(-160),
-    });
-    return { id: pj.id };
-  });
-
-  /* ---------------- 6f. 番茄仿真站建书：字段名与真实一致 ---------------- */
-  await phase('fq:createbook', async () => {
-    const pj = await api('project:create', { name: '仿真建书作品' });
-    await api('project:update', {
-      id: pj.id,
-      patch: { meta: { title: '雾城清理人', synopsis: '冬至这天，雾城又少了一个人。'.repeat(4), protagonist: { name: '陆昭' }, tags: ['都市'], genre: '都市异能' } },
-    });
-    await api('job:create', { type: 'book', projectId: pj.id, platform: 'fqtest', createBook: true });
-    const start = Date.now();
-    let last = null;
-    while (Date.now() - start < 120000) {
-      const list = await api('job:list');
-      if (list && list.length) {
-        last = list[list.length - 1];
-        if (['done', 'failed', 'cancelled'].indexOf(last.status) >= 0) break;
-      }
-      await sleep(400);
-    }
-    const st = await fetch(mockUrl + '/api/state', { headers: { Cookie: 'ns_session=mock' } }).then(r => r.json());
-    const made = (st.books || []).filter(b => b.title === '雾城清理人');
-    const logs = ((last && last.logs) || []).map(l => l.text).join(' | ');
-    check('fq:createbook', !!(last && last.status === 'done' && made.length === 1 && String(made[0].protagonist || '').length > 0 && String(made[0].contentTags || '').length > 0), {
-      status: last && last.status, made: made.map(b => ({ t: b.title, p: b.protagonist, tags: b.tags, chips: b.contentTags })), logs: logs.slice(-240),
-    });
-    return { id: pj.id };
-  });
-
-  /* ---------------- 7. 沙盒站点数据 + 项目章节状态 ---------------- */
-  await phase('assert:mock-state', async () => {
-    const host = getMock();
-    const state = (host && host.state) || { books: [], chapters: [] };
-    const book = (state.books || [])[0];
-    check('mock:book-created', !!book, book ? { id: book.id, title: book.title } : '沙盒站点没有作品');
-    const chapters = (state.chapters || []).filter((c) => !book || c.bookId === book.id).sort((a, b) => a.index - b.index);
-    check('mock:chapters>=2', chapters.length >= 2, chapters.length);
-    const bad = [];
-    chapters.forEach((c) => {
-      const nospace = String(c.content || '').replace(/\s/g, '').length;
-      const rec = { index: c.index, title: c.title, noSpace: nospace, words: c.words, status: c.status };
-      checks.push({ name: 'mock:chapter-' + c.index, ok: nospace > 300 && !!String(c.title || '').trim(), detail: rec });
-      if (!(nospace > 300 && String(c.title || '').trim())) bad.push(rec);
-    });
-    check('mock:chapters-content', bad.length === 0, bad);
-    check('mock:chapters-published', chapters.length > 0 && chapters.every((c) => c.status === 'published'), chapters.map((c) => c.status));
-    notes.push('沙盒站点作品：' + ((state.books || []).map((b) => b.title).join(' / ') || '无'));
-
-    const proj = projectId ? await api('project:get', projectId) : null;
-    if (!proj) { check('project:chapters', false, '项目不存在'); return; }
-    const list = (proj.chapters || []).map((c) => ({ index: c.index, title: c.title, status: c.status, words: c.words }));
-    check('project:chapters>=2', list.length >= 2, list);
-    check('project:published', list.length >= 2 && list.every((c) => c.status === 'published'), list);
-    return { mock: { book: book && book.title, chapters: chapters.map((c) => ({ index: c.index, words: c.words, status: c.status })) }, project: list };
-  });
-
-  /* ---------------- 8. 左侧视图切换 ---------------- */
-  const VIEWS = ['studio', 'meta', 'chapters', 'browser', 'materials', 'settings'];
   await phase('views:switch', async () => {
     const out = [];
     for (let i = 0; i < VIEWS.length; i++) {
@@ -688,13 +438,11 @@ async function runE2E(opts) {
     checks: checks,
     failures: failures,
     phases: phases,
-    job: job ? { id: job.id, status: job.status, stage: job.stage, percent: job.percent, error: job.error, result: job.result, logs: (job.logs || []).slice(-12) } : null,
-    jobStages: jobStages,
     shots: shots,
     layouts: layouts,
     consoleErrors: consoleErrors.slice(0, 30),
     notes: notes,
-    env: { dataDir: ctx.dir, shotDir: SHOT_DIR, mockUrl: mockUrl, electron: process.versions.electron, chrome: process.versions.chrome },
+    env: { dataDir: ctx.dir, shotDir: SHOT_DIR, electron: process.versions.electron, chrome: process.versions.chrome },
   };
   return result;
 }

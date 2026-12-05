@@ -1466,7 +1466,7 @@ class SiteDriver {
           punctuationPauseMs: typing.punctuationPauseMs, paragraphPauseMs: typing.paragraphPauseMs,
           mistakeRate: typing.mistakeRate, burstEvery: typing.burstEvery, burstPauseMs: typing.burstPauseMs,
           speed: typing.speed || 1, focusDelayMs: typing.firstFocusDelayMs,
-          refocus: () => this.refocusBody(), refocusEvery: 50,
+          refocus: () => this.refocusBody(), refocusEvery: 120,
         }, opts || {}), hooks).catch(function (e) { return { error: e.message }; });
 
         // 读回校验：字数不足 / 明显重复 / 结尾对不上 → 分块整段补写

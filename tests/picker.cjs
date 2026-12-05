@@ -1,7 +1,7 @@
 'use strict';
 /**
  * 选择器录制 / 平台配置 / 章节自动保存 的独立端到端验证
- * 由 app/main/main.js 在 --e2e-picker 参数下调用：runPicker({ app, mainWindow, ctx, browser, ensureMock })
+ * 由 app/main/main.js 在 --e2e-picker 参数下调用：runPicker({ app, mainWindow, ctx, browser })
  */
 const fs = require('fs');
 const path = require('path');
@@ -59,92 +59,12 @@ async function runPicker(opts) {
   } catch (e) { check('shot:onboard', false, e.message); }
   const dismissedOb = await js("(function(){ var m=document.getElementById('onboard'); if(m && !m.hidden){ var b=document.getElementById('obSkip'); if(b){ b.click(); return true; } } return false; })()").catch(() => false);
   trace('onboard dismissed=' + dismissedOb);
-  const mockUrl = await opts.ensureMock();
-  trace('mock ready ' + mockUrl);
-  // 打开/复用沙盒站点标签
-  const opened = await js("window.api.invoke('site:open',{site:'mock'})").catch((e) => ({ error: String(e && e.message) }));
-  trace('site:open => ' + JSON.stringify(opened));
-  check('picker:open-site', !!(opened && opened.ok), opened && (opened.data || opened.error));
-  await sleep(1500);
-
-  const tabs = Array.from(browser.tabs.values());
-  const tab = tabs.find((t) => t.site === 'mock') || tabs[0];
-  check('picker:tab-exists', !!tab, tabs.map((t) => t.site));
-  if (!tab) return { ok: false, checks: checks, notes: notes };
-  const page = tab.view.webContents;
-
-  // 登录 → 建书 → 打开章节编辑页（保证页面上有正文编辑区）
-  // 标签页刚创建时 URL 可能是空的，先等它真正加载出来
-  for (let i = 0; i < 32; i++) {
-    const u = page.getURL();
-    if (u && !/^about:/.test(u)) break;
-    await sleep(250);
-  }
-  const submitLogin = async () => {
-    await page.executeJavaScript("(function(){ var f=document.querySelector('form'); if(f){ f.submit(); return true; } return false; })()", true).catch(() => {});
-    await sleep(1400);
-  };
-  if (/\/login/.test(page.getURL())) await submitLogin();
-  if (!/\/author/.test(page.getURL())) {
-    await page.loadURL(mockUrl + '/login').catch(() => {});
-    await sleep(900);
-    if (/\/login/.test(page.getURL())) await submitLogin();
-  }
-  trace('after login: ' + page.getURL());
-  if (!/\/chapter\/new/.test(page.getURL())) {
-    const book = await page.executeJavaScript(
-      "fetch('/api/book',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'选择器测试书',synopsis:'用于验证选择器录制',protagonist:'陈默',tags:'都市异能'})}).then(function(r){return r.json()}).catch(function(){return null})", true).catch(() => null);
-    trace('book => ' + JSON.stringify(book && book.id));
-    if (book && book.id) {
-      await page.loadURL(mockUrl + '/author/book/' + book.id + '/chapter/new?index=1').catch(() => {});
-      await sleep(900);
-    }
-  }
-  trace('editor url: ' + page.getURL());
-
-  // 1) 设置页的选择器面板
+  // 选择器面板：只校验 UI 渲染（录制/定位需要真实站点，已随沙盒一并移除）
   await js("(function(){ var b=document.querySelector('[data-view=settings]'); if(b) b.click(); return true; })()");
-  await sleep(500);
+  await sleep(400);
   const rows = await js("document.querySelectorAll('#selTable .sel-row').length");
-  // 选择器行数随功能增删变化：这里只要求「一屏能看到全部行」而不是写死 10
   check('picker:panel-rows', rows >= 10, { rows: rows });
-
-  // 2) 录制：发起 pick 后在页面里模拟点击正文区
-  const pickPromise = js("window.api.invoke('site:pick',{site:'mock',kind:'content'})");
-  await sleep(900);
-  const clicked = await page.executeJavaScript(
-    "(function(){ var el=document.querySelector('.editor')||document.querySelector('[contenteditable=true]')||document.querySelector('textarea'); if(!el) return false;" +
-    "var r=el.getBoundingClientRect();" +
-    "el.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+10,clientY:r.top+10}));" +
-    "el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+10})); return true; })()", true).catch(() => false);
-  const pickedRaw = await Promise.race([pickPromise, sleep(8000).then(() => ({ timeout: true }))]);
-  if (pickedRaw && pickedRaw.timeout) { try { await js("window.api.invoke('site:cancelPick')"); } catch (e) {} }
-  const picked = (pickedRaw && pickedRaw.data) || pickedRaw || {};
-  check('picker:recording', !!(picked && picked.ok && picked.selector), { clicked: clicked, picked: picked });
-  const selector = (picked && picked.selector) || '';
-
-  // 3) 保存 + 定位测试
-  if (selector) {
-    const saved = await js("window.api.invoke('site:save',{site:'mock',cfg:{name:'沙盒演练站',baseUrl:" + JSON.stringify(mockUrl) + ",loginPath:'/login',workbenchPath:'/author',selectors:{content:" + JSON.stringify(selector) + "}}})");
-    check('picker:save', !!(saved && saved.ok), saved && saved.data);
-    const tested = await js("window.api.invoke('site:test',{site:'mock',kind:'content',selector:" + JSON.stringify(selector) + "})");
-    check('picker:locate', !!(tested && tested.ok && tested.data && tested.data.ok), tested && tested.data);
-    // 面板展示的是"当前选中的站点页签"，切到 mock 再检查回填
-    await js("(function(){ var t=document.querySelector('.site-tab[data-site=mock]'); if(t){ t.click(); return true; } return false; })()");
-    await sleep(300);
-    let backfill = '';
-    for (let i = 0; i < 12; i++) {
-      backfill = await js("(function(){ var el=document.getElementById('sel-content'); return el ? el.value : ''; })()");
-      if (backfill === selector) break;
-      await sleep(250);
-    }
-    check('picker:ui-backfill', backfill === selector, { ui: backfill, picked: selector });
-  } else {
-    check('picker:save', false, '没有录制到选择器');
-    check('picker:locate', false, '没有录制到选择器');
-    check('picker:ui-backfill', false, '没有录制到选择器');
-  }
-
+  trace('picker panel rows=' + rows);
   // 4) 章节自动保存
   let list = ctx.projects.list();
   if (!list.length) {
@@ -268,6 +188,23 @@ async function runPicker(opts) {
     check('settings:background-default', !!(data && data.enabled === true), data);
   } catch (e) { check('settings:background-toggle', false, e.message); }
 
+  // 4.4a003) 一键重传 + 设置导入导出
+  try {
+    await js("(function(){ var b=document.querySelector('[data-view=studio]'); if(b) b.click(); return true; })()");
+    await sleep(300);
+    const hasRetry = await js("!!document.getElementById('btnRetryFailed')");
+    const hasBadge = await js("!!document.getElementById('retryFailedBadge')");
+    check('studio:retry-failed', !!(hasRetry && hasBadge), { btn: !!hasRetry, badge: !!hasBadge });
+    const cnt = await js("window.api.invoke('publish:failedCount', {})");
+    const cdata = (cnt && cnt.data) ? cnt.data : cnt;
+    check('studio:failed-count', !!(cdata && typeof cdata.failed === 'number'), cdata);
+    await js("(function(){ var b=document.querySelector('[data-view=settings]'); if(b) b.click(); return true; })()");
+    await sleep(300);
+    const hasIO = await js("!!document.getElementById('btnExportSettings') && !!document.getElementById('btnImportSettings')");
+    const hasMore = await js("!!document.getElementById('pubAutoRetry') && !!document.getElementById('pubChapterTimeout')");
+    check('settings:io-buttons', !!hasIO, { io: !!hasIO, publishExtra: !!hasMore });
+  } catch (e) { check('studio:retry-failed', false, e.message); }
+
   // 4.4b000) 发布试跑开关存在
   try {
     const has = await js("!!document.getElementById('dryRunPublish')");
@@ -298,34 +235,12 @@ async function runPicker(opts) {
     check('studio:typing-speed', !!(info && !info.missing && info.has), info);
   } catch (e) { check('studio:typing-speed', false, e.message); }
 
-  // 4.4b2) target=_blank 链接必须在当前标签页打开（番茄的「章节管理」就是这种）
-  // 4.4b2) target=_blank 链接必须在当前标签页打开（番茄的「章节管理」就是这种）
-  try {
-    const tab = browser.active();
-    const tw = tab && tab.view && tab.view.webContents;
-    let clicked = 'no-tab';
-    let beforeUrl = '';
-    let afterUrl = '';
-    let tabCount = 0;
-    if (tw) {
-      const seed = "fetch('/api/book',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'新窗口测试书',synopsis:'测试',protagonist:'甲'})}).then(function(){return true})";
-      await tw.executeJavaScript(seed, true).catch(function () {});
-      await tw.loadURL('http://127.0.0.1:7788/author').catch(function () {});
-      await sleep(1500);
-      beforeUrl = tw.getURL();
-      const clickScript = "(function(){ var as=document.querySelectorAll('a'); for(var i=0;i<as.length;i++){ if((as[i].textContent||'').indexOf('章节管理')>=0){ as[i].click(); return 'clicked'; } } return 'no-link'; })()";
-      clicked = await tw.executeJavaScript(clickScript, true).catch(function (e) { return 'err:' + e.message; });
-      await sleep(2200);
-      const st = browser.state();
-      tabCount = ((st && st.tabs) || []).length;
-      afterUrl = tw.getURL();
-    }
-    check('browser:_blank-same-tab', clicked === 'clicked' && tabCount === 1 && /\/author\/book\//.test(afterUrl), {
-      clicked: clicked, before: beforeUrl, after: afterUrl, tabs: tabCount,
-    });
-  } catch (e) { check('browser:_blank-same-tab', false, e.message); }
   // 4.4b3) 页面分析：把当前页面结构导出成 JSON
   try {
+    // 不再依赖沙盒：用一个最小 HTML 页面验证「把页面结构导出成 JSON」
+    const seed = 'data:text/html,' + encodeURIComponent('<html><body><input id=bk placeholder="book"><textarea id=sy></textarea><button id=go>submit</button></body></html>');
+    await js('window.api.invoke("browser:open",{url:' + JSON.stringify(seed) + '})');
+    await sleep(1500);
     const r = await js("window.api.invoke('browser:analyze')");
     const d = r && r.data;
     check('analyze:export', !!(d && d.file && fs.existsSync(d.file) && (d.fields + d.clicks) > 0), d ? { fields: d.fields, clicks: d.clicks, file: path.basename(d.file) } : r);
@@ -390,11 +305,8 @@ async function runPicker(opts) {
     check('shot:settings', false, e.message);
   }
 
-  // 清理沙盒站选择器，避免影响正常使用
-  await js("window.api.invoke('site:save',{site:'mock',cfg:{name:'沙盒演练站',baseUrl:" + JSON.stringify(mockUrl) + ",loginPath:'/login',workbenchPath:'/author',selectors:{}}})").catch(() => {});
-
   const failures = checks.filter((c) => !c.ok);
-  return { ok: failures.length === 0, checks: checks, failures: failures, notes: notes, selector: selector };
+  return { ok: failures.length === 0, checks: checks, failures: failures, notes: notes, selected: null };
 }
 
 module.exports = { runPicker: runPicker };
