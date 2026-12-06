@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>墨引 · AI 小说工坊</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>墨引 · AI 小说工坊</h1>
+  <span class="badge" id="ver"></span>
+  <span class="badge" id="prov"></span>
+  <span class="sp"></span>
+  <span class="badge" id="busy"></span>
+</header>
+<nav>
+  <button data-tab="studio" class="on">创作台</button>
+  <button data-tab="chapters">章节</button>
+  <button data-tab="materials">素材库</button>
+  <button data-tab="settings">设置</button>
+</nav>
+<main>
+  <section id="tab-studio">
+    <div class="card">
+      <h2>作品</h2>
+      <div class="row" style="margin-bottom:10px">
+        <button class="btn" id="btnRefresh">刷新</button>
+        <button class="btn primary" id="btnNewProject">新建作品</button>
+      </div>
+      <div class="plist" id="projectList"></div>
+    </div>
+    <div class="card">
+      <h2>本次任务</h2>
+      <div class="grid">
+        <div class="field"><label>发布平台</label>
+          <select id="platform"><option value="fanqie">番茄小说</option><option value="qimao">七猫中文网</option></select>
+        </div>
+        <div class="field"><label>章节数</label><input id="chapters" type="number" min="1" value="3"></div>
+        <div class="field"><label>每章目标字数</label><input id="words" type="number" min="500" value="2600"></div>
+        <div class="field"><label>打字速度倍率</label><input id="speed" type="number" step="0.1" min="0.5" value="1.8"></div>
+      </div>
+      <div class="field" style="margin-top:10px"><label>方向与思路</label>
+        <textarea id="direction" rows="3" placeholder="例如：都市异能，被裁员的算法工程师意外获得看见命运漏洞的能力"></textarea>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="btnPlan">生成设定与大纲</button>
+        <button class="btn" id="btnWrite">写章节（不上传）</button>
+        <button class="btn primary" id="btnPublish">上传到平台</button>
+        <button class="btn" id="btnRetry">重传失败章节</button>
+        <button class="btn danger" id="btnStop">停止</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>运行日志</h2>
+      <div id="log"></div>
+    </div>
+  </section>
+
+  <section id="tab-chapters" hidden>
+    <div class="card"><h2>章节列表</h2><div class="chlist" id="chapterList"></div></div>
+    <div class="card">
+      <h2>编辑章节</h2>
+      <div class="field"><label>标题</label><input id="chTitle"></div>
+      <div class="field" style="margin-top:10px"><label>正文</label><textarea id="chBody" rows="18"></textarea></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" id="btnSaveChapter">保存</button>
+        <button class="btn" id="btnCheck">发布前体检</button>
+        <button class="btn" id="btnPubChapter">上传此章</button>
+        <span class="mut" id="chWords">0 字</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-materials" hidden>
+    <div class="card">
+      <h2>训练素材库</h2>
+      <div class="row"><span class="mut" id="matCount"></span>
+        <span class="sp" style="flex:1"></span>
+        <input id="matName" placeholder="素材名称" style="width:180px">
+        <button class="btn" id="btnImport">粘贴导入</button>
+      </div>
+      <textarea id="matText" rows="6" placeholder="把要学习的文本粘贴到这里" style="margin-top:10px"></textarea>
+    </div>
+    <div class="card">
+      <h2>检索风格片段</h2>
+      <div class="row"><input id="matQuery" placeholder="例如：雨夜的氛围" style="flex:1"><button class="btn" id="btnSearch">检索</button></div>
+      <div id="matResults" class="mut" style="margin-top:10px;white-space:pre-wrap"></div>
+    </div>
+  </section>
+
+  <section id="tab-settings" hidden>
+    <div class="card">
+      <h2>AI 服务商</h2>
+      <div class="grid">
+        <div class="field"><label>名称</label><input id="sName"></div>
+        <div class="field"><label>接口地址</label><input id="sBase"></div>
+        <div class="field"><label>模型</label><input id="sModel"></div>
+        <div class="field"><label>API Key</label><input id="sKey" type="password" placeholder="留空表示不修改"></div>
+        <div class="field"><label>协议</label><select id="sProto"><option value="openai">openai</option><option value="anthropic">anthropic</option></select></div>
+        <div class="field"><label>温度</label><input id="sTemp" type="number" step="0.05"></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="btnTestAI">测试连接</button>
+        <button class="btn primary" id="btnSaveSettings">保存设置</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>发布</h2>
+      <div class="grid">
+        <div class="field"><label>失败自动补传</label><select id="sAutoRetry"><option value="1">开启</option><option value="0">关闭</option></select></div>
+        <div class="field"><label>出错后</label><select id="sStop"><option value="0">跳过继续</option><option value="1">遇错停止</option></select></div>
+        <div class="field"><label>补传上限（分钟）</label><input id="sBudget" type="number" min="1"></div>
+        <div class="field"><label>单章超时（分钟）</label><input id="sChTimeout" type="number" min="1"></div>
+        <div class="field"><label>夜间</label><select id="sNight"><option value="0">启用夜间保护</option><option value="1">允许夜间发布</option></select></div>
+      </div>
+    </div>
+    <div class="card"><h2>运行环境</h2><div class="mut" id="sEnv"></div></div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

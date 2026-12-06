@@ -1,0 +1,20 @@
+appname=Moyin
+version=2.2.0
+display_name=墨引 · AI 小说工坊
+desc=AI 写小说并自动上传到番茄小说 / 七猫中文网。支持大纲生成、逐章写作、文笔体检、失败补传，浏览器自动化在后台无头运行。
+source=thirdparty
+platform=all
+
+maintainer=jianbaobao
+maintainer_url=https://github.com/jianbaobao/NovelStudio
+
+os_min_version=1.1.3100
+
+desktop_uidir=ui
+desktop_applaunchname=Moyin.Application
+
+ctl_stop=true
+checkport=false
+disable_authorization_path=true
+
+changelog=首个版本：AI 生成设定与大纲、逐章写作、上传番茄/七猫、失败自动补传、素材库检索。

@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "Moyin.Application": {
+      "title": "墨引 · AI 小说工坊",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/Moyin",
+      "gatewaySocket": "app.sock",
+      "url": "/app/Moyin",
+      "allUsers": true
+    }
+  }
+}

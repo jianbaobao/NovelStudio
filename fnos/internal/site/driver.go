@@ -27,28 +27,43 @@ func New(parent context.Context, cfg Config, onLog func(string)) (*Driver, error
 	if cfg.UserDataDir != "" {
 		_ = os.MkdirAll(cfg.UserDataDir, 0o755)
 	}
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.UserDataDir(cfg.UserDataDir),
-		chromedp.Flag("headless", cfg.Headless),
-		chromedp.Flag("no-first-run", true),
-		chromedp.Flag("no-default-browser-check", true),
-		chromedp.Flag("disable-blink-features", "AutomationControlled"),
-		chromedp.NoSandbox,
-		chromedp.WindowSize(1440, 900),
-		chromedp.UserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "+
-			"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
-	)
-	alloc, cancelAlloc := chromedp.NewExecAllocator(parent, opts...)
-	ctx, cancelCtx := chromedp.NewContext(alloc)
-	d := &Driver{cfg: cfg, ctx: ctx, onLog: onLog,
-		cancel: func() { cancelCtx(); cancelAlloc() }}
+
+	var ctx context.Context
+	var cancel context.CancelFunc
+
+	if u := strings.TrimSpace(cfg.RemoteURL); u != "" {
+		// 连到外部 Chrome 容器：NAS 上推荐这么用，省内存也好升级
+		ctx, cancel = chromedp.NewRemoteAllocator(parent, u)
+	} else {
+		opts := append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.UserDataDir(cfg.UserDataDir),
+			chromedp.Flag("headless", cfg.Headless),
+			chromedp.Flag("no-first-run", true),
+			chromedp.Flag("no-default-browser-check", true),
+			chromedp.Flag("disable-dev-shm-usage", true),
+			chromedp.Flag("disable-blink-features", "AutomationControlled"),
+			chromedp.NoSandbox,
+			chromedp.WindowSize(1440, 900),
+			chromedp.UserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "+
+				"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+		)
+		if p := strings.TrimSpace(cfg.ChromePath); p != "" {
+			opts = append(opts, chromedp.ExecPath(p))
+		}
+		var cancelAlloc context.CancelFunc
+		alloc, cancelAlloc := chromedp.NewExecAllocator(parent, opts...)
+		ctx, cancel = chromedp.NewContext(alloc)
+		base := cancel
+		cancel = func() { base(); cancelAlloc() }
+	}
+
+	d := &Driver{cfg: cfg, ctx: ctx, onLog: onLog, cancel: cancel}
 	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(context.Context) error { return nil })); err != nil {
 		d.Close()
-		return nil, fmt.Errorf("启动浏览器失败：%w", err)
+		return nil, fmt.Errorf("启动浏览器失败：%w（NAS 上请确认已装 Chrome/Chromium，或设置 MOYIN_CHROME_REMOTE_URL 指向 Chrome 容器）", err)
 	}
 	return d, nil
 }
-
 // Close 关闭浏览器。
 func (d *Driver) Close() {
 	if d.cancel != nil {

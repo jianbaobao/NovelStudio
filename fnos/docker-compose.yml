@@ -1,0 +1,35 @@
+# 飞牛 fnOS Docker 部署：应用 + 独立 Chrome
+# 用法：在飞牛「Docker」→「项目」里粘贴本文件，或 docker compose up -d
+services:
+  chrome:
+    image: chromedp/headless-shell:latest
+    container_name: moyin-chrome
+    restart: unless-stopped
+    command:
+      - --remote-debugging-address=0.0.0.0
+      - --remote-debugging-port=9222
+      - --no-sandbox
+      - --disable-dev-shm-usage
+      - --disable-gpu
+      - --window-size=1440,900
+    shm_size: "1gb"
+
+  moyin:
+    image: moyin/fnos:2.2.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: moyin
+    restart: unless-stopped
+    depends_on:
+      - chrome
+    ports:
+      - "18080:18080"
+    environment:
+      PORT: "18080"
+      MOYIN_HOME: /data
+      # 指向 Chrome 容器，应用自身不需要装浏览器
+      MOYIN_CHROME_REMOTE_URL: http://chrome:9222
+      TZ: ${TRIM_SYS_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - ./data:/data
