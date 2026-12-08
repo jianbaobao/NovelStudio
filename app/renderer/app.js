@@ -157,6 +157,29 @@ function promptModal(title, hint, def) {
 }
 
 /* ---------------- 渲染项目内容 ---------------- */
+/** 粘贴模式下打字速度没意义，直接置灰避免误解 */
+function toggleSpeedForMode() {
+  const bm = $('#bodyMode');
+  const ts = $('#typingSpeed');
+  if (!bm || !ts) return;
+  const isType = bm.value === 'type';
+  ts.disabled = !isType;
+  ts.title = isType ? '' : '复制粘贴模式不使用打字速度';
+}
+
+(function initBodyMode() {
+  const el = document.getElementById('bodyMode');
+  if (!el) return;
+  el.addEventListener('change', function () {
+    toggleSpeedForMode();
+    if (state.project) {
+      state.project.run = Object.assign({}, state.project.run, { bodyMode: el.value });
+      invoke('project:update', { id: state.project.id, patch: { run: state.project.run } }).catch(function () {});
+    }
+  });
+  toggleSpeedForMode();
+})();
+
 function renderProject() {
   const p = state.project;
   if (!p) return;
@@ -165,6 +188,11 @@ function renderProject() {
   $('#targetWords').value = String(p.run.targetWordsPerChapter || 2600);
   const ptEl = $('#platformTitle');
   if (ptEl) ptEl.value = (p.run && p.run.platformTitle) || '';
+  const bmEl = $('#bodyMode');
+  if (bmEl) {
+    bmEl.value = (p.run && p.run.bodyMode) || 'paste';
+    toggleSpeedForMode();
+  }
   const tsEl = $('#typingSpeed');
   if (tsEl) {
     const raw = (p.run && p.run.typingSpeed) || (state.settings && state.settings.typing && state.settings.typing.speed) || 1.8;
@@ -281,6 +309,7 @@ function jobPayload(type, extra) {
   const dryRun = $('#dryRunCreate') ? $('#dryRunCreate').checked : false;
   const dryRunPublish = $('#dryRunPublish') ? $('#dryRunPublish').checked : false;
   const batchMode = ($('#batchMode') && $('#batchMode').value) || 'each';
+  const bodyMode = ($('#bodyMode') && $('#bodyMode').value) || 'paste';
   const spec = Object.assign({
     type: type,
     projectId: p.id,
@@ -292,6 +321,7 @@ function jobPayload(type, extra) {
     createBook: autoCreateBook,
     dryRun: dryRun,
     dryRunPublish: dryRunPublish,
+    bodyMode: bodyMode,
     platformTitle: ($('#platformTitle') ? $('#platformTitle').value.trim() : ''),
     fillBookMeta: true,
     typingSpeed: ($('#typingSpeed') ? Number($('#typingSpeed').value) : 0) || (state.settings ? (state.settings.typing.speed || 1.8) : 1.8),
@@ -303,6 +333,7 @@ function jobPayload(type, extra) {
     chaptersPerRun: spec.chaptersPerRun,
     targetWordsPerChapter: targetWords,
     typingSpeed: Number($('#typingSpeed') ? $('#typingSpeed').value : 0) || 1.8,
+    bodyMode: bodyMode,
     platformTitle: ($('#platformTitle') ? $('#platformTitle').value.trim() : ''),
     platform: platform,
     autoPublish: autoPublish,

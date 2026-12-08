@@ -483,6 +483,9 @@ function registerIpc() {
       onlyFailed: true,
       createBook: false,
       fillBookMeta: false,
+      // 正文写入方式沿用项目设置（默认复制粘贴，不再逐字打字）
+      bodyMode: (p.run && p.run.bodyMode) || 'paste',
+      typingSpeed: (p.run && p.run.typingSpeed) || 1.8,
     });
     return { count: failed.length, job: ctx.runner.serialize(job) };
   });

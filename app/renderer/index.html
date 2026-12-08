@@ -101,8 +101,15 @@
                 </select>
               </div>
               <div class="field">
-                <label>打字速度</label>
-                <select id="typingSpeed" class="input">
+                <label>正文写入方式</label>
+                <select id="bodyMode" class="input">
+                  <option value="paste" selected>复制粘贴 · 秒填（推荐）</option>
+                  <option value="type">逐字打字 · 拟人（慢）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>打字速度（仅逐字模式）</label>
+                <select id="typingSpeed" class="input" disabled>
                   <option value="0.8">0.8× · 最像人（慢）</option>
                   <option value="1.2">1.2×</option>
                   <option value="1.8" selected>1.8× · 推荐</option>
@@ -132,7 +139,7 @@
             <div class="switches">
               <label class="switch"><input type="checkbox" id="autoCreateBook" checked><span class="track"></span><span class="label">自动新建作品并填信息</span></label>
             <label class="switch"><input type="checkbox" id="dryRunCreate"><span class="track"></span><span class="label">建书试运行（只填不提交）</span></label>
-            <label class="switch"><input type="checkbox" id="autoPublish" checked><span class="track"></span><span class="label">写完自动上架（真人打字）</span></label>
+            <label class="switch"><input type="checkbox" id="autoPublish" checked><span class="track"></span><span class="label">写完自动上架</span></label>
             <label class="switch"><input type="checkbox" id="dryRunPublish"><span class="track"></span><span class="label">发布试跑（只填不发）</span></label>
               <label class="switch"><input type="checkbox" id="useRefs" checked><span class="track"></span><span class="label">引用训练库风格样本</span></label>
               <button class="btn ghost small" id="btnCreateBook"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg>新建作品</button>

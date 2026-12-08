@@ -130,9 +130,13 @@ class Publisher {
               throw new Error('章节序号没写进「' + ch.index + '」，为避免顺序错乱已中止本章');
             }
             await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));
-            emit({ type: 'phase', phase: 'typing', text: '开始逐字写入第 ' + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
+            const bodyModeNow = (p && p.bodyMode) || 'paste';
+            emit({ type: 'phase', phase: 'typing', text: (bodyModeNow === 'type' ? '开始逐字写入第 ' : '开始粘贴正文：第 ') + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
 
-            const speedOpt = (p && Number(p.speed) > 0) ? { speed: Number(p.speed) } : {};
+            const speedOpt = Object.assign(
+              { mode: (p && p.bodyMode) || 'paste' },
+              (p && Number(p.speed) > 0) ? { speed: Number(p.speed) } : {}
+            );
             const typed = await driver.typeContent(ch.content, speedOpt, {
               isAborted: () => (signal && signal.aborted),
               onProgress: (pr) => {

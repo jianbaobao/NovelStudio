@@ -241,7 +241,7 @@ class JobRunner extends EventEmitter {
       }
       if (!pending.length) throw new Error('没有待发布的章节');
       onEvent({ type: 'phase', phase: 'publish', text: spec.dryRunPublish ? '发布试跑：只填内容，不点发布' : '开始发布 ' + pending.length + ' 章' });
-      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8) });
+      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', bodyMode: spec.bodyMode || (fresh.run && fresh.run.bodyMode) || 'paste', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8) });
       return { published: res };
     }
 
@@ -293,6 +293,7 @@ class JobRunner extends EventEmitter {
             project: fresh, chapters: pending, driver: drv, onEvent,
             signal: signal, fillMeta: published === 0 && spec.fillBookMeta !== false,
             speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8), dryRunPublish: !!spec.dryRunPublish,
+            bodyMode: spec.bodyMode || (fresh.run && fresh.run.bodyMode) || 'paste',
           });
           published += res.filter(r => r.ok).length;
         }

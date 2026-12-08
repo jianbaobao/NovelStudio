@@ -10,10 +10,19 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.2（最新）** | [Moyin-NovelStudio-Setup-2.0.2-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.2/Moyin-NovelStudio-Setup-2.0.2-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.2-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.2/Moyin-NovelStudio-Portable-2.0.2-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.2.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.2/Moyin-NovelStudio-Portable-2.0.2.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.1 | [Releases / v2.0.1](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.1) | 旧版，保留可回滚 |
+| **v2.0.3（最新）** | [Moyin-NovelStudio-Setup-2.0.3-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.3/Moyin-NovelStudio-Setup-2.0.3-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.3-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.3/Moyin-NovelStudio-Portable-2.0.3-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.3.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.3/Moyin-NovelStudio-Portable-2.0.3.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.2 | [Releases / v2.0.2](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.2) | 旧版，保留可回滚 |
+
+> **v2.0.3 改了什么：正文改成直接复制粘贴，不再逐字打字**
+> 「创作台 → 正文写入方式」默认 **复制粘贴 · 秒填**：清空正文并回读确认为空后，把整章写进系统剪贴板，再发一次真实的 Ctrl+V（CDP 带 `commands:['paste']`）贴进编辑器；失败自动退回 Electron 粘贴命令 → 一次性 `insertText` → 分块写入。
+> 一章 3000 字从「逐字敲两分多钟」变成**一秒贴完**，也不会再出现逐字打字中途焦点丢失、正文错位的问题。
+> 想回到拟人打字：把「正文写入方式」改成「逐字打字 · 拟人」，旁边的打字速度选择才会生效。
+>
+> 真机实测（番茄，发布试跑只填不发）：`整段粘贴正文（1588 字）→ 粘贴结果：1588 字（目标 1588 字），结尾一致`。
+>
+> **v2.0.2 修了什么（都是真机实测出来的）**
 
 > **v2.0.2 修了什么（都是真机实测出来的）**
 > 1. **正文错位**：编辑器里残留旧正文时，「全选 + 退格」清不干净，导致打字从中间插入、整章乱序（实测第 1 章只落下 568/2853 字且开头错位）。现在清空后会**回读确认真的为空**，清不掉就改用整段写入，写完再校验结尾是否一致。

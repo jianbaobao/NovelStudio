@@ -1429,6 +1429,61 @@ class SiteDriver {
   }
 
   /**
+   * 整段粘贴正文：写系统剪贴板 → 聚焦正文 → 发一次真实的 Ctrl+V。
+   * 比逐字打字快几个数量级，而且 ProseMirror 只收到一次 paste，
+   * 不会像逐字那样中途重排丢焦点（正文错位就是那么来的）。
+   */
+  async pasteBody(text) {
+    const want = String(text || '');
+    const els = await this.pickChapterEls();
+    if (!els || !els.body) return 0;
+    // 先把光标放到正文里（空文档 = 起始位置），再清空，确保粘贴落点是开头
+    await this.cdp.eval('(function(){' +
+      'var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;' +
+      'var t=el;if(!t.isContentEditable){var d=el.querySelector(\'[contenteditable="true"]\');if(d)t=d;}' +
+      't.focus();' +
+      'try{var r=document.createRange();r.selectNodeContents(t);r.collapse(false);var s=window.getSelection();s.removeAllRanges();s.addRange(r);}catch(e){}' +
+      'return 1;})()').catch(function () { return 0; });
+    const left = await this.clearBody();
+    if (left > 0) return left; // 清不干净就别粘，交给上层退到分块写入
+    try {
+      const electron = require('electron');
+      if (electron && electron.clipboard) electron.clipboard.writeText(want);
+    } catch (e) {
+      this.emit({ type: 'warn', text: '写剪贴板失败：' + e.message });
+    }
+    await sleep(120);
+    let done = false;
+    // 首选：CDP 发带 commands:['paste'] 的 Ctrl+V（走浏览器自己的粘贴命令，剪贴板内容直接落进编辑器）
+    try {
+      await this.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown', key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 86,
+        modifiers: 2, commands: ['paste'],
+      });
+      await this.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyUp', key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 86, modifiers: 2,
+      });
+      done = true;
+    } catch (e) {}
+    await sleep(300);
+    if (done && (await this.bodyLen()) > 0) return await this.bodyLen();
+    // 退一步：Electron 自己的粘贴命令
+    const wc = this.cdp.wc;
+    if (wc && typeof wc.paste === 'function') {
+      try { wc.paste(); } catch (e) {}
+      await sleep(300);
+      if ((await this.bodyLen()) > 0) return await this.bodyLen();
+    }
+    // 再退：一次性 insertText（仍然不是逐字）
+    if (wc && typeof wc.insertText === 'function') {
+      try { wc.insertText(want); } catch (e) {}
+      await sleep(400);
+      if ((await this.bodyLen()) > 0) return await this.bodyLen();
+    }
+    return await this.bodyLen();
+  }
+
+  /**
    * 快速整段写入正文：清空后按 400 字分块 insertText，每块校验；
    * insertText 无效时退回 execCommand('insertText')（对 ProseMirror 类编辑器更可靠）。
    */
@@ -1470,10 +1525,15 @@ class SiteDriver {
     return n;
   }
 
-  /** 逐字“写”入正文：先精确定位正文区，写完读回校验，缺字就用整段补写 */
+  /**
+   * 写入正文：默认「复制粘贴」整段填入（快、稳），也可切换成逐字打字（拟人）。
+   * 两种模式都要先清空并回读确认，写完再校验结尾是否一致。
+   */
   async typeContent(content, opts, hooks) {
     const typing = this.settings.get('typing');
     const els = await this.pickChapterEls();
+    // paste = 直接复制粘贴（默认）；type = 逐字打字
+    const mode = (opts && opts.mode) || this.settings.get('typing.mode', 'paste');
     if (els && els.body) {
       try {
         await this.cdp.click(els.body.x, els.body.y);
@@ -1497,6 +1557,26 @@ class SiteDriver {
             return { typed: nFast, mode: 'fast' };
           }
         }
+        if (mode !== 'type') {
+          // ===== 复制粘贴模式：整段一次贴进去，不打字 =====
+          this.emit({ type: 'meta', text: '整段粘贴正文（' + flatWant.length + ' 字），不走逐字打字' });
+          const tailKey0 = flatWant.slice(-24);
+          let nPaste = await this.pasteBody(want);
+          let okPaste = await this.bodyTail(tailKey0);
+          this.emit({ type: 'meta', text: '粘贴结果：' + nPaste + ' 字（目标 ' + flatWant.length + ' 字）' + (okPaste ? '，结尾一致' : '，结尾不一致') });
+          if (!okPaste) {
+            this.emit({ type: 'warn', text: '粘贴后内容不完整，改用分块写入重试' });
+            await this.clearBody();
+            await this.fillBodyFast(want);
+            await sleep(700);
+            nPaste = await this.bodyLen();
+            okPaste = await this.bodyTail(tailKey0);
+            this.emit({ type: 'meta', text: '分块写入：' + nPaste + ' 字' + (okPaste ? '，结尾一致' : '，结尾仍不一致') });
+          }
+          if (hooks.onProgress) hooks.onProgress({ typed: flatWant.length, total: flatWant.length, percent: 100 });
+          return { typed: nPaste, mode: 'paste', tailOk: okPaste };
+        }
+
         const res = await typeInto(this.cdp, 'content', this.sel('content'), want, Object.assign({
           baseDelayMs: typing.baseDelayMs, jitterMs: typing.jitterMs,
           punctuationPauseMs: typing.punctuationPauseMs, paragraphPauseMs: typing.paragraphPauseMs,
