@@ -474,7 +474,8 @@ function registerIpc() {
       return c && c.content && (c.status === 'failed' || (c.error && c.status !== 'published'));
     });
     if (!failed.length) return { count: 0, job: null };
-    const job = deps.runner.create({
+    // 注意：deps 是 bootstrap() 里的局部变量，IPC 处理器作用域里只能用模块级的 ctx
+    const job = ctx.runner.create({
       type: 'publish',
       projectId: pid,
       platform: (payload && payload.platform) || (p.run && p.run.platform) || 'fanqie',
@@ -483,7 +484,7 @@ function registerIpc() {
       createBook: false,
       fillBookMeta: false,
     });
-    return { count: failed.length, job: deps.runner.serialize(job) };
+    return { count: failed.length, job: ctx.runner.serialize(job) };
   });
 
   // 失败章节统计（界面上的角标用）

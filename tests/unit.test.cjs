@@ -2632,6 +2632,23 @@ it('普通发布不包含已发布章节，但包含失败章节', function () {
   assert.deepEqual(pending.map(c => c.index), [2]);
 });
 
+it('main.js 的 IPC 处理器不能用 bootstrap 里的局部 deps（只能是 ctx）', function () {
+  // 曾经 publish:retryFailed 写成 deps.runner.create，运行时抛 ReferenceError: deps is not defined
+  const src = fs.readFileSync(path.join(APP_DIR, 'main/main.js'), 'utf8');
+  const bootStart = src.indexOf('function bootstrap()');
+  assert.ok(bootStart > 0, '应能找到 bootstrap()');
+  // bootstrap 函数体到下一个顶层 function 之间
+  const afterBoot = src.indexOf('\n}\n', bootStart);
+  const bootEnd = afterBoot > 0 ? afterBoot + 3 : src.length;
+  const rest = src.slice(0, bootStart) + src.slice(bootEnd);
+  const bad = [];
+  rest.split('\n').forEach(function (line, i) {
+    if (/^\s*\/\//.test(line)) return;
+    if (/\bdeps\./.test(line)) bad.push((i + 1) + ': ' + line.trim());
+  });
+  assert.equal(bad.length, 0, 'bootstrap 之外出现了 deps. 引用：\n' + bad.join('\n'));
+});
+
 async function main() {
   const t0 = Date.now();
   console.log('墨引 NovelStudio · 单元测试');
