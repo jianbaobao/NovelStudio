@@ -10,12 +10,15 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.1（最新）** | [Moyin-NovelStudio-Setup-2.0.1-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.1/Moyin-NovelStudio-Setup-2.0.1-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.1-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.1/Moyin-NovelStudio-Portable-2.0.1-x64.zip) | ZIP 便携版（110 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.1.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.1/Moyin-NovelStudio-Portable-2.0.1.exe) | 单文件便携版（79 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.0 | [Releases / v2.0.0](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.0) | 旧版，保留可回滚 |
+| **v2.0.2（最新）** | [Moyin-NovelStudio-Setup-2.0.2-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.2/Moyin-NovelStudio-Setup-2.0.2-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.2-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.2/Moyin-NovelStudio-Portable-2.0.2-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.2.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.2/Moyin-NovelStudio-Portable-2.0.2.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.1 | [Releases / v2.0.1](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.1) | 旧版，保留可回滚 |
 
-> **v2.0.1 修了什么**：「重传失败」按钮点了报 `deps is not defined`（IPC 处理器里引用了 `bootstrap()` 的局部变量），现已修好 —— 失败章节可正常自动重传。
+> **v2.0.2 修了什么（都是真机实测出来的）**
+> 1. **正文错位**：编辑器里残留旧正文时，「全选 + 退格」清不干净，导致打字从中间插入、整章乱序（实测第 1 章只落下 568/2853 字且开头错位）。现在清空后会**回读确认真的为空**，清不掉就改用整段写入，写完再校验结尾是否一致。
+> 2. **审核拒答混进正文**：服务商中途吐一句 `Inappropriate input/output rejected for security reasons` 时，原来会被当成正文存进章节。现在一出现就掐断并报「模型拒答」，同时 `sanitizeContent` 兜底剔除。
+> 3. **「重传失败」报 `deps is not defined`**（v2.0.1 已修）：「失败章节」按钮恢复正常。
 
 > 单文件便携版会把约 190 MB 运行时解压到临时目录。**如果 C 盘或 `%TEMP%` 所在盘剩余空间不足，内层 `墨引.exe` 会被写坏，双击报「应用程序无法正常启动 (0xc000007b)」。** 遇到这个错误就改用上面的 **ZIP 便携版**（解压即用，不占临时空间），或者用安装版。
 

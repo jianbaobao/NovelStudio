@@ -1397,6 +1397,38 @@ class SiteDriver {
   }
 
   /**
+   * 清空正文：先真实聚焦 + execCommand 全选删除，再退回 Ctrl+A + Delete 键；
+   * 必须确认真的清空了 —— 编辑器里残留旧正文会让后续打字从中间插入，整章错位。
+   */
+  async clearBody() {
+    const read = () => this.bodyLen();
+    let n = await read();
+    if (!n) return 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await this.cdp.eval('(function(){' +
+        'var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;' +
+        'var t=el;if(!t.isContentEditable){var d=el.querySelector(\'[contenteditable="true"]\');if(d)t=d;}' +
+        't.focus();' +
+        'try{var r=document.createRange();r.selectNodeContents(t);var s=window.getSelection();s.removeAllRanges();s.addRange(r);}catch(e){}' +
+        'try{document.execCommand("delete");}catch(e){}' +
+        'return 1;})()').catch(function () { return 0; });
+      await sleep(180);
+      n = await read();
+      if (!n) return 0;
+      // 回退：真实 Ctrl+A + Delete
+      await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+      await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+      await sleep(90);
+      await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 });
+      await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 });
+      await sleep(220);
+      n = await read();
+      if (!n) return 0;
+    }
+    return n;
+  }
+
+  /**
    * 快速整段写入正文：清空后按 400 字分块 insertText，每块校验；
    * insertText 无效时退回 execCommand('insertText')（对 ProseMirror 类编辑器更可靠）。
    */
@@ -1405,11 +1437,8 @@ class SiteDriver {
     if (!els || !els.body) return 0;
     await this.cdp.click(els.body.x, els.body.y);
     await sleep(250);
-    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-    await sleep(90);
-    await this.cdp.key('Backspace', 'Backspace', 8);
-    await sleep(200);
+    const left = await this.clearBody();
+    if (left > 0) this.emit({ type: 'warn', text: '整段写入前没能清空正文（残留 ' + left + ' 字），可能有重复内容' });
 
     const chunks = [];
     const paras = String(text).split(/\n+/).map(function (p) { return p.trim(); }).filter(Boolean);
@@ -1449,18 +1478,25 @@ class SiteDriver {
       try {
         await this.cdp.click(els.body.x, els.body.y);
         await sleep(300);
-        // 重试场景：先把已有正文清空，避免重复写入（之前出现 3611 字 / 目标 2853 字）
-        const had = await this.cdp.eval('(function(){var el=document.querySelector(\'[data-ns-chap=body]\');if(!el)return 0;return (el.innerText||"").trim().length})()').catch(function () { return 0; });
-        if (had > 20) {
-          this.emit({ type: 'meta', text: '正文已有 ' + had + ' 字，先清空再写' });
-          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-          await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-          await sleep(100);
-          await this.cdp.key('Backspace', 'Backspace', 8);
-          await sleep(200);
-        }
         hooks = hooks || {};
         const want = String(content || '');
+        const flatWant = want.replace(/\s/g, '');
+        // 重试场景：先把已有正文彻底清空。旧正文没清干净时，打字会从中间插入，整章错位。
+        const had = await this.bodyLen();
+        if (had > 0) {
+          this.emit({ type: 'meta', text: '正文已有 ' + had + ' 字，先清空再写' });
+          const left = await this.clearBody();
+          if (left > 0) {
+            // 清不干净就别硬打：直接整段写入并校验，宁可少一点拟人也不能写错正文
+            this.emit({ type: 'warn', text: '清空失败（残留 ' + left + ' 字），改用整段写入' });
+            await this.fillBodyFast(want);
+            await sleep(700);
+            const nFast = await this.bodyLen();
+            const okFast = await this.bodyTail(flatWant.slice(-24));
+            this.emit({ type: 'meta', text: '整段写入：' + nFast + ' 字（目标 ' + flatWant.length + ' 字）' + (okFast ? '，结尾一致' : '，结尾仍不一致') });
+            return { typed: nFast, mode: 'fast' };
+          }
+        }
         const res = await typeInto(this.cdp, 'content', this.sel('content'), want, Object.assign({
           baseDelayMs: typing.baseDelayMs, jitterMs: typing.jitterMs,
           punctuationPauseMs: typing.punctuationPauseMs, paragraphPauseMs: typing.paragraphPauseMs,
@@ -1470,13 +1506,13 @@ class SiteDriver {
         }, opts || {}), hooks).catch(function (e) { return { error: e.message }; });
 
         // 读回校验：字数不足 / 明显重复 / 结尾对不上 → 分块整段补写
-        const flat = want.replace(/\s/g, '');
+        const flat = flatWant;
         const need = flat.length;
         const tailKey = flat.slice(-24);
         let got = await this.bodyLen();
         let tailOk = await this.bodyTail(tailKey);
         this.emit({ type: 'meta', text: '正文写入：' + got + ' 字（目标 ' + need + ' 字）' });
-        for (let attempt = 1; attempt <= 1 && need > 50; attempt++) {
+        for (let attempt = 1; attempt <= 2 && need > 50; attempt++) {
           // 以「结尾是否一致」为准：字数会受编辑器分段/空格统计影响，结尾对上才说明真写完了
           if (tailOk) break;
           const short = got < need * 0.9;
@@ -1492,6 +1528,7 @@ class SiteDriver {
             'var a=t.replace(/\\s/g,""), b=w.replace(/\\s/g,""); var i=0; while(i<a.length&&i<b.length&&a[i]===b[i])i++;' +
             'return {i:i, al:a.length, bl:b.length, aw:a.slice(Math.max(0,i-8),i+16), bw:b.slice(Math.max(0,i-8),i+16)};})(' + JSON.stringify(flat) + ')').catch(function () { return null; });
           if (cmp) this.emit({ type: 'meta', text: '诊断：第 ' + cmp.i + ' 字开始不同（DOM ' + cmp.al + ' / 目标 ' + cmp.bl + '）DOM「' + cmp.aw + '」目标「' + cmp.bw + '」' });
+          await this.clearBody();
           await this.fillBodyFast(want);
           await sleep(700);
           got = await this.bodyLen();

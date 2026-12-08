@@ -78,8 +78,11 @@ function tokenize(text) {
  * - 去掉 markdown 分隔线、孤立的"正文："前缀
  * - 合并 3 行以上连续空行
  */
+const REFUSAL_STRIP = /[^\n]*(?:Inappropriate input\/output rejected|rejected for security reasons|content[_ ]?filter(?:ed)?)[^\n]*/gi;
+
 function sanitizeContent(text) {
-  const raw = String(text || '').replace(/\r\n?/g, '\n');
+  // 兜底：服务商的审核拒答串一律不进正文（正常情况 llm.js 会直接抛错拦掉）
+  const raw = String(text || '').replace(REFUSAL_STRIP, '').replace(/\r\n?/g, '\n');
   const META = /(不要写|不用写|禁止写|不要输出|只需输出|直接输出正文|不要任何解释|字数控制|写作要求|输出正文，|本章完$)/;
   const out = [];
   for (const line of raw.split('\n')) {

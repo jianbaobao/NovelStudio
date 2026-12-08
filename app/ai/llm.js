@@ -15,6 +15,18 @@ function stripFence(s) {
   return out.trim();
 }
 
+// 服务商内容审核拒答的特征串：这类英文提示混进正文会直接毁掉整章
+// （实测 deepseek 网关在犯罪/尸检桥段上会中途插一句
+//  "Inappropriate input/output rejected for security reasons" 然后断流）
+const REFUSAL_RE = /(Inappropriate input\/output rejected|rejected for security reasons|violat\w* (?:our )?(?:usage|content) polic|content[_ ]?filter(?:ed)?)/i;
+
+/** 文本里是否出现服务商拒答串，返回命中片段；没有则返回空串 */
+function detectRefusal(text) {
+  if (!text) return '';
+  const m = String(text).match(REFUSAL_RE);
+  return m ? m[1] : '';
+}
+
 function extractJson(text) {
   if (!text) throw new Error('模型返回为空');
   let s = stripFence(text);
@@ -279,6 +291,14 @@ class AI {
               if (delta) {
                 if (!firstAt) firstAt = Date.now();
                 text += delta;
+                // 拒答串一旦出现就立刻掐断：绝不能把它当正文写进章节
+                const bad = detectRefusal(text);
+                if (bad) {
+                  try { await reader.cancel(); } catch (e2) {}
+                  const err = new Error('模型拒答（服务商内容审核）：' + truncate(bad, 60));
+                  err.refusal = true;
+                  throw err;
+                }
                 emitDelta(delta);
                 tick(false);
               }
@@ -290,6 +310,12 @@ class AI {
           usage = j && j.usage ? j.usage : null;
         }
         if (timer) clearTimeout(timer);
+        const refused = detectRefusal(text);
+        if (refused) {
+          const err = new Error('模型拒答（服务商内容审核）：' + truncate(refused, 60));
+          err.refusal = true;
+          throw err;
+        }
         if (!text || !text.trim()) throw new Error('模型返回空内容');
         const elapsedMs = Date.now() - t0;
         this.lastUsage = normalizeUsage(usage, {
@@ -336,6 +362,11 @@ class AI {
           req.url = req2.url; req.headers = req2.headers; req.body = req2.body;
           await sleep(300);
           continue;
+        }
+        // 拒答是内容层面的确定性结果，重试只会再被拒一次
+        if (e && e.refusal) {
+          if (this.logger) this.logger.warn('ai', e.message + '；本次不重试');
+          throw e;
         }
         const retryable = !status || Number(status) >= 500 || Number(status) === 429;
         if (this.logger) this.logger.warn('ai', '调用失败(' + attempt + '/' + maxAttempts + ') [' + provider.name + ']：' + e.message);
@@ -516,6 +547,7 @@ class AI {
 module.exports = {
   AI: AI,
   extractJson: extractJson,
+  detectRefusal: detectRefusal,
   normalizeProvider: normalizeProvider,
   approxTokens: approxTokens,
   normalizeUsage: normalizeUsage,

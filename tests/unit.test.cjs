@@ -2059,6 +2059,52 @@ it('400 且带 stream_options 时自动去掉后重试', async function () {
 });
 
 
+suite('ai/llm.js · 内容审核拒答不能写进正文');
+
+it('流里出现服务商拒答串时直接抛错，且不重试', async function () {
+  const ctx = makeAI('llm-refuse', { engine: 'api', provider: 'x', providers: [{ id: 'x', name: 'X', protocol: 'openai', baseUrl: 'https://api.x/v1', apiKey: 'k', model: 'm' }] });
+  const orig = global.fetch;
+  let calls = 0;
+  global.fetch = function () {
+    calls++;
+    const encoder = new TextEncoder();
+    const parts = [
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: '他没说消息是谁发的。' } }] }) + '\n\n',
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: 'Inappropriate input/output rejected for security reasons' } }] }) + '\n\n',
+      'data: [DONE]\n\n',
+    ];
+    let i = 0;
+    const body = new ReadableStream({
+      pull: function (c) {
+        if (i < parts.length) c.enqueue(encoder.encode(parts[i++]));
+        else c.close();
+      },
+    });
+    return Promise.resolve({ ok: true, status: 200, body: body });
+  };
+  try {
+    let err = null;
+    try { await ctx.ai.chat({ system: 's', user: 'u', maxTokens: 10 }); } catch (e) { err = e; }
+    assert.ok(err, '必须抛错，不能把拒答串当正文返回');
+    assert.ok(/拒答/.test(err.message), '错误信息说明是模型拒答：' + (err && err.message));
+    assert.equal(calls, 1, '拒答是确定性结果，不重试');
+  } finally { global.fetch = orig; }
+});
+
+it('sanitizeContent 兜底剔除拒答串', function () {
+  const core = req('util/core.js');
+  const bad = '雨是横着砸在卷帘门上的。\n他没说消息是谁发的。Inappropriate input/output rejected for security reasons';
+  const out = core.sanitizeContent(bad);
+  assert.ok(!/Inappropriate|security reasons/i.test(out), '拒答串已被剔除：' + out);
+  assert.ok(out.indexOf('雨是横着砸在卷帘门上的。') === 0, '正文其余部分保留');
+});
+
+it('detectRefusal 不会误伤正常正文', function () {
+  const llm = req('ai/llm.js');
+  assert.equal(llm.detectRefusal('雨从凌晨两点下到现在，没停过。'), '', '正常中文正文不误判');
+  assert.ok(llm.detectRefusal('抱歉。rejected for security reasons'), '命中英文拒答串');
+});
+
 suite('browser/pagectl.js · 按文字点击');
 
 const PCTL = req('browser/pagectl.js');
