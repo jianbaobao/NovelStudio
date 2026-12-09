@@ -10,10 +10,28 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.4（最新）** | [Moyin-NovelStudio-Setup-2.0.4-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.4/Moyin-NovelStudio-Setup-2.0.4-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.4-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.4/Moyin-NovelStudio-Portable-2.0.4-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.4.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.4/Moyin-NovelStudio-Portable-2.0.4.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.3 | [Releases / v2.0.3](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.3) | 旧版，保留可回滚 |
+| **v2.0.5（最新）** | [Moyin-NovelStudio-Setup-2.0.5-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.5/Moyin-NovelStudio-Setup-2.0.5-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.5-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.5/Moyin-NovelStudio-Portable-2.0.5-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.5.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.5/Moyin-NovelStudio-Portable-2.0.5.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.4 | [Releases / v2.0.4](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.4) | 旧版，保留可回滚 |
+
+> **v2.0.5 修了什么：第一次发布点不下去（真机实测出来的三个坑）**
+> 1. **「错别字未修改」确认框挡住了内容检测**：番茄点「下一步」后先弹 `检测到你还有错别字未修改，是否确定提交？`，它把「内容检测方式」压在下面，老逻辑一直在等检测框，等到超时就报「未检测到发布成功的页面反馈」。现在两种弹层在同一个循环里连续处理。
+> 2. **内置浏览器面板太窄，按钮跑到视口外**：面板只有 700 多像素宽，番茄的桌面布局有 1200+，「确认提交」的坐标直接落在视口外，坐标点击全落空。现在发布前自动切到 1280×900 桌面视口。
+> 3. **平台上有「待发布」的同一章时，会再新建一章**：结果平台报「本书中存在重复标题和段落」。现在会先按 href 打开那个待发布章节，直接在里面提交。
+>
+> 顺带修：「清理草稿」按钮以前不带书名，没进过作品页就报「没能进入作品章节页」。
+>
+> 真机结果（番茄《凶手总比我晚到》）：
+> ```
+> 已点击「下一步」
+> 错别字提示：已点「提交」继续提交
+> 内容检测：选择「仅基础检测」→ 内容检测完成：暂无风险
+> 发布设置：是否使用AI → 「是」已选中
+> 发布设置：点击「确认提交」@808,596
+> 已离开编辑页，提交成功
+> 发布提示：已提交，预计1小时内完成审核
+> ```
 
 > **v2.0.4 改了什么：后台只进一次，后面的章节不再重走导航**
 > 以前每传一章都要重新来一遍「检查登录 → 打开作品列表 → 找《书名》 → 点章节管理 → 读链接跳转」。现在：

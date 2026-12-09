@@ -127,7 +127,17 @@ class Publisher {
         attempt++;
         try {
           await withWatchdog('第' + ch.index + '章写入', async () => {
-            await driver.ensureChapterEditor(ch.index);
+            // 平台上有「待发布/草稿」的同名章节就打开它继续发，别再新建一章（会留重复）
+            let openedPending = false;
+            if (typeof driver.openPendingChapter === 'function') {
+              const backHome = (typeof driver.backToChapterManage === 'function')
+                ? await driver.backToChapterManage().catch(function () { return false; })
+                : false;
+              if (backHome) {
+                openedPending = await driver.openPendingChapter(ch.title || ('第' + ch.index + '章')).catch(function () { return false; });
+              }
+            }
+            if (!openedPending) await driver.ensureChapterEditor(ch.index);
             // 章节序号必须真的写进去：序号错了，平台上的顺序就全乱。
             // 'nofield' 表示页面没有这个字段（允许），只有 'mismatch' 才是真错。
             const serialState = await driver.fillChapterSerial(ch.index);
@@ -253,8 +263,11 @@ class Publisher {
         const idx = failedIdx[k];
         const ch = ordered.filter(function (c) { return Number(c.index) === Number(idx); })[0];
         if (!ch) continue;
-        // 平台已经有这章就不用再发
-        if (typeof driver.chapterExists === 'function') {
+        // 注意：补传这一路不再用「页面上有同名文字」判定已发布。
+        // 章节管理页里连草稿、最近更新卡片都写着章节名，会误判成「已发布」，
+        // 结果提交失败却被标成 published（真机踩过：平台上 0 章，本地说已发 2 章）。
+        const wasSubmitFail = /未检测到发布成功|发布未确认|确认提交|下一步/.test(String(ch.error || ''));
+        if (!wasSubmitFail && typeof driver.chapterExists === 'function') {
           const dup = await driver.chapterExists(ch.title || ('第' + ch.index + '章')).catch(function () { return false; });
           if (dup) {
             this.projects.upsertChapter(project.id, { index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: 'skip' });
@@ -270,7 +283,10 @@ class Publisher {
               ? await driver.backToChapterManage().catch(function () { return false; })
               : false;
             if (!inBookNow) await driver.openBook(metaForOpen, {});
-            await driver.ensureChapterEditor(ch.index);
+            const pend2 = (typeof driver.openPendingChapter === 'function')
+              ? await driver.openPendingChapter(ch.title || ('第' + ch.index + '章')).catch(function () { return false; })
+              : false;
+            if (!pend2) await driver.ensureChapterEditor(ch.index);
             const serialState2 = await driver.fillChapterSerial(ch.index);
             if (serialState2 === 'mismatch' || serialState2 === false) throw new Error('章节序号没写进「' + ch.index + '」');
             await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));

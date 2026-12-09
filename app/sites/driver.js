@@ -449,6 +449,26 @@ class SiteDriver {
    * 进入「已存在的那个作品」的章节管理页。
    * 番茄的章节编辑器在具体作品下，必须先按书名点进去，否则「新建章节」永远找不到。
    */
+  /**
+   * 把页面切成桌面视口（1280×900）。
+   * 内置浏览器面板只有 700 多像素宽，番茄的发布弹层会撑到视口外（坐标点击直接落空，
+   * 表现就是「未检测到发布成功的页面反馈」）。模拟一个桌面视口后所有按钮都落在可视范围内。
+   */
+  async useDesktopViewport() {
+    if (this._desktopViewport) return true;
+    try {
+      await this.cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
+      });
+      this._desktopViewport = true;
+      this.emit({ type: 'meta', text: '已切到 1280×900 桌面视口（按钮不再跑到视口外）' });
+      return true;
+    } catch (e) {
+      this.emit({ type: 'warn', text: '切桌面视口失败：' + e.message });
+      return false;
+    }
+  }
+
   /** 记住这本书「章节管理」的地址：后续每章直接跳回去，不再重走「作品列表 → 点卡片 → 读链接」 */
   rememberBookNav(url, title) {
     const href = String(url || '').split('#')[0];
@@ -845,12 +865,52 @@ class SiteDriver {
     const t = String(title || '').replace(/\s/g, '');
     if (t.length < 2) return false;
     const key = t.slice(0, Math.min(10, t.length));
+    // 表格里「待发布 / 草稿」的行不算已发布（真机踩过：把待发布当已发布，直接跳过，平台上其实没发出去）
     const hit = await this.cdp.eval('(function(k){' +
+      'var trs=document.querySelectorAll("tr");' +
+      'for(var i=0;i<trs.length;i++){var tr=trs[i];' +
+      'var tt=(tr.innerText||"").replace(/\\s/g,"");' +
+      'if(tt.indexOf(k)<0) continue;' +
+      'if(/待发布|草稿|未发布/.test(tr.innerText||"")) continue;' +
+      'return true;}' +
       'var txt=(document.body?document.body.innerText:"").replace(/\\s/g,"");' +
+      'if(/待发布|草稿箱/.test(txt)) return false;' +
       'var ins=document.querySelectorAll("input,textarea,[contenteditable=true]");' +
       'for(var i=0;i<ins.length;i++){ var v=String(ins[i].value||ins[i].innerText||"").replace(/\\s/g,""); if(v.indexOf(k)>=0) return false; }' +
       'return txt.indexOf(k)>=0; })(' + JSON.stringify(key) + ')').catch(function () { return false; });
     return !!hit;
+  }
+
+  /**
+   * 章节管理页里已经有这一章，但状态是「待发布 / 草稿」：直接打开它继续发布，
+   * 不要再新建一章（新建会留下重复的待发布章节）。
+   * @returns {Promise<boolean>} 是否成功打开该章的编辑页
+   */
+  async openPendingChapter(title) {
+    const t = String(title || '').replace(/\s/g, '');
+    if (t.length < 2) return false;
+    const key = t.slice(0, Math.min(10, t.length));
+    const href = await this.cdp.eval('(function(k){' +
+      'var trs=document.querySelectorAll("tr");' +
+      'for(var i=0;i<trs.length;i++){var tr=trs[i];' +
+      'var tt=(tr.innerText||"").replace(/\\s/g,"");' +
+      'if(tt.indexOf(k)<0) continue;' +
+      'if(!/待发布|草稿|未发布/.test(tr.innerText||"")) continue;' +
+      'var a=tr.querySelector("a[href*=publish]")||tr.querySelector("a[href]")||tr.querySelector("a"); if(!a) continue;' +
+      'var h=a.getAttribute("href")||""; return h;} return "";})(' + JSON.stringify(key) + ')').catch(function () { return ''; });
+    if (!href) return false;
+    this.emit({ type: 'meta', text: '平台上已有「待发布」的这一章，直接打开继续发布（不再新建）' });
+    // 点行内链接经常是新开标签页（当前视图不跳转），所以直接按 href 导航
+    if (/^https?:|^\//.test(href)) {
+      const origin = String(await this.cdp.eval('location.origin').catch(function () { return ''; }));
+      const abs = /^https?:/i.test(href) ? href : (origin + href);
+      try { await this.go(abs); } catch (e) { this.emit({ type: 'warn', text: '打开待发布章节失败：' + e.message }); }
+    }
+    for (let i = 0; i < 12; i++) {
+      await sleep(1000);
+      if (await this.hasEditor().catch(function () { return false; })) return true;
+    }
+    return false;
   }
 
   /**
@@ -1585,6 +1645,7 @@ class SiteDriver {
    * 两种模式都要先清空并回读确认，写完再校验结尾是否一致。
    */
   async typeContent(content, opts, hooks) {
+    await this.useDesktopViewport().catch(function () {});
     const typing = this.settings.get('typing');
     const els = await this.pickChapterEls();
     // paste = 直接复制粘贴（默认）；type = 逐字打字
@@ -1706,6 +1767,8 @@ class SiteDriver {
       this.emit({ type: 'warn', text: msg });
       return { ok: false, skipped: true, reason: msg };
     }
+    // 弹层/按钮经常落在视口外，先切桌面视口再点，否则坐标点击全落空
+    await this.useDesktopViewport();
     // 点「下一步」之前先等编辑器保存完，否则可能带着未落盘的内容跳走
     if (opts.waitSave !== false) {
       const saved = await this.waitSaved(opts.saveTimeoutMs || 15000).catch(function () { return false; });
@@ -1774,12 +1837,20 @@ class SiteDriver {
       }
       throw new Error('未找到发布按钮（已尝试「下一步/发布/提交审核」）');
     }
-    // 第二步：番茄点「下一步」后先弹「内容检测方式」，选「仅基础检测」→ 等检测完成
-    // 先等对话框真的出现（最多 12 秒），没出现就再点一次「下一步」
-    for (let w = 0; w < 12; w++) {
+    // 第二步：点「下一步」后番茄可能先弹「检测到你还有错别字未修改，是否确定提交？」。
+    // 这个确认框会挡住后面的「内容检测方式」；两个弹层叠在一起时老逻辑会一直等到超时
+    // （真机表现就是「未检测到发布成功的页面反馈」）。所以两种弹层放在同一个循环里连续处理。
+    for (let w = 0; w < 18; w++) {
       const t = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
-      if (/内容检测|基础检测|全面检测|发布设置|确认提交/.test(String(t))) break;
-      if (w === 5) {
+      const txt = String(t);
+      if (/错别字/.test(txt) && /是否确定提交/.test(txt)) {
+        const passed = await clickByText(this.cdp, ['^提交$', '^确定$', '^继续提交$'], { maxLen: 4 }).catch(function () { return ''; });
+        if (passed) this.emit({ type: 'meta', text: '错别字提示：已点「' + passed + '」继续提交' });
+        await sleep(1600);
+        continue;
+      }
+      if (/内容检测|基础检测|全面检测|发布设置|确认提交/.test(txt)) break;
+      if (w === 6) {
         await this.cdp.eval('(function(){var ns=document.querySelectorAll("button,a,div[role=button]");' +
           'for(var i=0;i<ns.length;i++){var e=ns[i];var t2=(e.textContent||"").replace(/\\s+/g," ").trim();' +
           'if(t2!=="下一步") continue; e.click(); return true;} return false;})()').catch(function () { return false; });
