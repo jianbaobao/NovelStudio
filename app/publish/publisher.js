@@ -59,6 +59,11 @@ class Publisher {
         const has = await driver.hasEditor().catch(() => false);
         if (!has) emit({ type: 'warn', text: '不在作品页，后续「新建章节」可能失败' });
       }
+      // 把「章节管理」地址记下来：后面每章直接跳回去，不再重走作品列表
+      if (typeof driver.rememberBookNav === 'function') {
+        const href = await driver.cdp.eval('location.href').catch(function () { return ''; });
+        driver.rememberBookNav(href, metaForOpen.title);
+      }
     }
 
     // 1. 作品信息（只有建书页才有这些字段；作品页上找不到属于正常，静默跳过）
@@ -176,6 +181,10 @@ class Publisher {
             results.push({ index: ch.index, ok: true, mode: r2.mode });
             ok = true;
           });
+          // 一章发完先回到章节管理页：下一章可以直接点「新建章节」，不用整套导航
+          if (typeof driver.backToChapterManage === 'function') {
+            await driver.backToChapterManage().catch(function () { return false; });
+          }
           await sleep(this.settings.get('publish.chapterGapMs', 2600));
         } catch (e) {
           if (e && e.aborted) { emit({ type: 'warn', text: '已取消' }); return results; }
@@ -203,8 +212,15 @@ class Publisher {
             await sleep(1200 * attempt);
             // 失败常见原因是「跑出了章节编辑页」：先尝试回到这本书的章节管理页，再重新进入
             try {
-              const back = await driver.openBook(metaForOpen, {});
-              if (!back) await driver.go(driver.cdp.wc.getURL());
+              const backHome = (typeof driver.backToChapterManage === 'function')
+                ? await driver.backToChapterManage().catch(function () { return false; })
+                : false;
+              if (!backHome) {
+                const back = await driver.openBook(metaForOpen, {});
+                if (!back) await driver.go(driver.cdp.wc.getURL());
+              } else {
+                await driver.gotoChapterManage().catch(function () {});
+              }
             } catch (e2) {
               await driver.go(driver.cdp.wc.getURL()).catch(function () {});
             }
@@ -250,7 +266,10 @@ class Publisher {
         }
         try {
           await withWatchdog('第' + ch.index + '章补传', async () => {
-            await driver.openBook(metaForOpen, {});
+            const inBookNow = (typeof driver.backToChapterManage === 'function')
+              ? await driver.backToChapterManage().catch(function () { return false; })
+              : false;
+            if (!inBookNow) await driver.openBook(metaForOpen, {});
             await driver.ensureChapterEditor(ch.index);
             const serialState2 = await driver.fillChapterSerial(ch.index);
             if (serialState2 === 'mismatch' || serialState2 === false) throw new Error('章节序号没写进「' + ch.index + '」');

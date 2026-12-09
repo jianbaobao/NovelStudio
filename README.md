@@ -10,10 +10,19 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.3（最新）** | [Moyin-NovelStudio-Setup-2.0.3-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.3/Moyin-NovelStudio-Setup-2.0.3-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.3-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.3/Moyin-NovelStudio-Portable-2.0.3-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.3.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.3/Moyin-NovelStudio-Portable-2.0.3.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.2 | [Releases / v2.0.2](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.2) | 旧版，保留可回滚 |
+| **v2.0.4（最新）** | [Moyin-NovelStudio-Setup-2.0.4-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.4/Moyin-NovelStudio-Setup-2.0.4-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.4-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.4/Moyin-NovelStudio-Portable-2.0.4-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.4.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.4/Moyin-NovelStudio-Portable-2.0.4.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.3 | [Releases / v2.0.3](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.3) | 旧版，保留可回滚 |
+
+> **v2.0.4 改了什么：后台只进一次，后面的章节不再重走导航**
+> 以前每传一章都要重新来一遍「检查登录 → 打开作品列表 → 找《书名》 → 点章节管理 → 读链接跳转」。现在：
+> - 第一次进到「章节管理」就把这个地址记住（`rememberBookNav`）
+> - 一章发完主动回到章节管理页，下一章直接点「新建章节」
+> - 万一被弹回别处，只做**一次跳转**回到章节管理，不再走作品列表
+> - 顺带修：停在**已有章节**的编辑页时不再硬写（防止新章节内容覆盖上一章）；「清理草稿」现在会自己带上书名进作品页（以前没进过作品就报「没能进入作品章节页」）
+>
+> 真机实测（番茄，2 章连发，发布试跑）：第 1 章走完整导航，第 2 章日志只剩 `「新建章节」是链接，直接跳到 …`，「直接回到章节管理页（不再重走作品列表）」。
 
 > **v2.0.3 改了什么：正文改成直接复制粘贴，不再逐字打字**
 > 「创作台 → 正文写入方式」默认 **复制粘贴 · 秒填**：清空正文并回读确认为空后，把整章写进系统剪贴板，再发一次真实的 Ctrl+V（CDP 带 `commands:['paste']`）贴进编辑器；失败自动退回 Electron 粘贴命令 → 一次性 `insertText` → 分块写入。

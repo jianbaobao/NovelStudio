@@ -461,6 +461,11 @@ function registerIpc() {
     const cdp = new Cdp(tab.view.webContents, ctx.logger);
     const drv = new SiteDriver({ cdp: cdp, site: tab.site, cfg: cfg, settings: ctx.settings, logger: ctx.logger });
     const words = (payload && payload.keywords) || ['墨引自检', '未命名草稿', '测试'];
+    // 清理草稿要先进入这本书的章节页：把书名喂给 driver，否则它只能从空白开始硬找
+    const p = payload && payload.projectId ? ctx.projects.get(payload.projectId) : null;
+    const title = (payload && payload.title) ||
+      (p && ((p.run && p.run.platformTitle) || p.name)) || '';
+    if (title) drv.lastMeta = { title: title };
     const res = await drv.cleanDrafts(words);
     return res;
   });

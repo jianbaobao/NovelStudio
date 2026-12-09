@@ -1417,7 +1417,10 @@ function bind() {
     const old = cleanDraftsBtn.textContent;
     cleanDraftsBtn.textContent = '清理中…';
     try {
-      const r = await invoke('platform:cleanDrafts', { keywords: ['墨引自检', '未命名草稿', '测试'] });
+      const r = await invoke('platform:cleanDrafts', {
+        keywords: ['墨引自检', '未命名草稿', '测试'],
+        projectId: state.project && state.project.id,
+      });
       if (r && r.ok) toast('已删除 ' + r.deleted.length + ' 篇测试草稿', 'ok');
       else toast((r && r.why) || '没有可清理的测试草稿');
     } catch (e) { toast('清理失败：' + e.message, 'err'); }

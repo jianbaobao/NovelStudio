@@ -449,11 +449,54 @@ class SiteDriver {
    * 进入「已存在的那个作品」的章节管理页。
    * 番茄的章节编辑器在具体作品下，必须先按书名点进去，否则「新建章节」永远找不到。
    */
+  /** 记住这本书「章节管理」的地址：后续每章直接跳回去，不再重走「作品列表 → 点卡片 → 读链接」 */
+  rememberBookNav(url, title) {
+    const href = String(url || '').split('#')[0];
+    if (!href || !/chapter-manage/i.test(href)) return;
+    const bookId = (href.match(/chapter-manage\/([0-9A-Za-z]+)/) || [])[1] || '';
+    const same = this.bookNav && this.bookNav.url === href;
+    this.bookNav = { url: href, bookId: bookId, title: String(title || this.bookNav && this.bookNav.title || '') };
+    if (!same) this.emit({ type: 'meta', text: '已记住章节管理地址，后续章节直接在这里新建' });
+  }
+
+  /** 当前是不是还在本书的章节页/编辑页（在的话就不该重走整套导航） */
+  async inBook() {
+    const href = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+    return /chapter-manage|\/publish\//.test(href);
+  }
+
+  /** 回到（已记住的）章节管理页：一次跳转搞定 */
+  async gotoChapterManage() {
+    if (!this.bookNav || !this.bookNav.url) return false;
+    const href = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+    if (/chapter-manage/.test(href)) return true;
+    this.emit({ type: 'meta', text: '直接回到章节管理页（不再重走作品列表）' });
+    try { await this.go(this.bookNav.url); } catch (e) { this.emit({ type: 'warn', text: '回章节页失败：' + e.message }); }
+    await sleep(1200);
+    const now = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+    return /chapter-manage/.test(now);
+  }
+
+  /** 本章结束把页面停回章节管理页，下一章可以直接点「新建章节」 */
+  async backToChapterManage() {
+    if (!this.bookNav || !this.bookNav.url) return false;
+    const href = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+    if (/chapter-manage/.test(href)) return true;
+    return await this.gotoChapterManage();
+  }
+
   async openBook(meta, opts) {
     opts = opts || {};
     const title = String(meta && meta.title || '').trim();
     if (!title) return false;
     const base = this.base();
+    // 已经记住这本书的章节管理地址：直接跳回去，跳过「作品列表 → 点卡片 → 读链接」整套
+    if (!opts.force && this.bookNav && this.bookNav.url && (!this.bookNav.title || this.bookNav.title === title)) {
+      if (await this.gotoChapterManage()) {
+        this.emit({ type: 'meta', text: '已在《' + title + '》章节页，跳过重新进入' });
+        return true;
+      }
+    }
     // —— 纯视觉优先：截图 → OCR → 按文字坐标点击，不依赖 DOM/URL ——
     try {
       const ocr = require('./ocrflow.js');
@@ -536,6 +579,7 @@ class SiteDriver {
         // 不能再往下走（以前会继续点书名，反而跳回 book-manage 把好页面丢掉）
         if (/chapter-manage/.test(u3) || /\/book\//.test(u3) || await this.hasEditor().catch(() => false)) {
           this.emit({ type: 'meta', text: '已进入《' + title + '》章节页' });
+          this.rememberBookNav(u3, title);
           return true;
         }
       }
@@ -889,22 +933,21 @@ class SiteDriver {
   }
 
   async ensureChapterEditor(index) {
-    if (await this.hasEditor()) return true;
+    if (await this.hasEditor()) {
+      const href0 = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+      // 停在「某个已有章节」的编辑页（URL 带章节 id）时，绝不能把新章节写进去
+      if (!/\/publish\/[0-9A-Za-z]+/.test(href0)) return true;
+      this.emit({ type: 'warn', text: '当前停在已有章节的编辑页，先回章节管理再新建' });
+      await this.backToChapterManage();
+    }
+    // 已经在本书里就只补一步「回章节管理」，别再走作品列表 → 点卡片 → 读链接那一整套
+    if (this.bookNav && this.bookNav.url) {
+      const href1 = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+      if (!/chapter-manage/.test(href1)) await this.gotoChapterManage();
+    }
     await this.dismissBlockingModals();
     // 新建章节也可能触发验证
     await this.waitCaptcha({ captchaTimeoutMs: 60000 }).catch(function () {});
-    // 先试纯视觉：OCR 找到「新建章节/写新章节」直接点
-    try {
-      const ocr = require('./ocrflow.js');
-      const by = await ocr.openEditor(this.cdp.wc);
-      if (by) {
-        this.emit({ type: 'meta', text: '视觉点击：' + by });
-        await sleep(1500);
-        if (await this.hasEditor()) { this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' }); return true; }
-      }
-    } catch (e) { /* 视觉失败继续走 DOM */ }
-    // 点之前再清一次弹层（有些公告是延迟 1-2 秒才弹出来的）
-    await this.dismissBlockingModals();
 
     // 番茄真实结构：「新建章节」是个 <a href="/main/writer/<书号>/publish/?enter_from=newchapter">，
     // 点按钮不一定触发跳转，直接读 href 跳过去最稳。
@@ -930,6 +973,18 @@ class SiteDriver {
       }
       this.emit({ type: 'warn', text: '跳到新建章节页后仍未见编辑区：' + String(await this.cdp.eval('location.href').catch(function () { return ''; })) });
     }
+
+    // DOM 方案没成再走纯视觉：OCR 找到「新建章节/写新章节」直接点（慢，放在最后）
+    try {
+      const ocr = require('./ocrflow.js');
+      const by = await ocr.openEditor(this.cdp.wc);
+      if (by) {
+        this.emit({ type: 'meta', text: '视觉点击：' + by });
+        await sleep(1500);
+        if (await this.hasEditor()) { this.emit({ type: 'nav', text: '已进入第' + index + '章编辑页' }); return true; }
+      }
+    } catch (e) { /* 视觉失败继续走 DOM */ }
+    await this.dismissBlockingModals();
 
     const doc = await clickButton(this.cdp, 'newChapterBtn', this.sel('newChapterBtn'), 6000).catch(() => null);
     if (!doc) {
@@ -1445,7 +1500,7 @@ class SiteDriver {
       'try{var r=document.createRange();r.selectNodeContents(t);r.collapse(false);var s=window.getSelection();s.removeAllRanges();s.addRange(r);}catch(e){}' +
       'return 1;})()').catch(function () { return 0; });
     const left = await this.clearBody();
-    if (left > 0) return left; // 清不干净就别粘，交给上层退到分块写入
+    if (left > 20) return left; // 残留较多就不硬粘，交给上层退到分块写入
     try {
       const electron = require('electron');
       if (electron && electron.clipboard) electron.clipboard.writeText(want);
@@ -1543,7 +1598,8 @@ class SiteDriver {
         const flatWant = want.replace(/\s/g, '');
         // 重试场景：先把已有正文彻底清空。旧正文没清干净时，打字会从中间插入，整章错位。
         const had = await this.bodyLen();
-        if (had > 0) {
+        // 空编辑器里 innerText 常残留占位符的几个字，<20 字就当它是空的，别为此丢掉粘贴
+        if (had > 20) {
           this.emit({ type: 'meta', text: '正文已有 ' + had + ' 字，先清空再写' });
           const left = await this.clearBody();
           if (left > 0) {
@@ -1562,7 +1618,8 @@ class SiteDriver {
           this.emit({ type: 'meta', text: '整段粘贴正文（' + flatWant.length + ' 字），不走逐字打字' });
           const tailKey0 = flatWant.slice(-24);
           let nPaste = await this.pasteBody(want);
-          let okPaste = await this.bodyTail(tailKey0);
+          const lenOk = function (n) { return Math.abs(n - flatWant.length) <= 8; };
+          let okPaste = (await this.bodyTail(tailKey0)) && lenOk(nPaste);
           this.emit({ type: 'meta', text: '粘贴结果：' + nPaste + ' 字（目标 ' + flatWant.length + ' 字）' + (okPaste ? '，结尾一致' : '，结尾不一致') });
           if (!okPaste) {
             this.emit({ type: 'warn', text: '粘贴后内容不完整，改用分块写入重试' });
