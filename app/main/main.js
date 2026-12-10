@@ -580,6 +580,47 @@ function registerIpc() {
     return { platform: prog, localMax: localMax, gap: Math.max(0, localMax - Number((prog && prog.maxIndex) || 0)) };
   });
 
+  // 校准平台状态：拿后台真实章节列表，把本地「已发布」纠正成实际情况
+  handle('publish:syncStatus', async (payload) => {
+    const pid = payload && payload.projectId;
+    const p = pid ? ctx.projects.get(pid) : null;
+    if (!p) throw new Error('请先选择作品');
+    const drv = await getDriver(pid, (payload && payload.platform) || 'fanqie', null);
+    // 先进到这本书的章节页（拿书号 + 拿到状态文案），再读后台列表
+    if (!(await drv.onChapterManage().catch(function () { return false; }))) {
+      await drv.openBook({ title: (p.run && p.run.platformTitle) || p.name }, {}).catch(function () { return false; });
+      await new Promise(function (r) { setTimeout(r, 1500); });
+    }
+    const snap = await drv.platformChapters();
+    if (!snap || !Array.isArray(snap.items)) throw new Error('读不到后台章节列表');
+    const domStatus = await drv.cdp.eval('(function(){var o={};var trs=document.querySelectorAll("tr");' +
+      'for(var i=0;i<trs.length;i++){var t=(trs[i].innerText||"").replace(/\\s+/g," ").trim();' +
+      'var m=t.match(/第\\s*(\\d+)\\s*章/); if(!m) continue;' +
+      'var st=(t.match(/(已发布|审核中|待发布|草稿|审核未通过|已下架)/)||[])[1]||""; if(st) o[m[1]]=st;} return o;})()').catch(function () { return {}; });
+    const onPlatform = new Set();
+    for (const it of snap.items) {
+      const no = Number(it.chapterNo) || 0;
+      if (no) onPlatform.add(no);
+    }
+    const changes = [];
+    for (const c of (p.chapters || [])) {
+      if (!c || !c.content) continue;
+      const idx = Number(c.index) || 0;
+      const has = onPlatform.has(idx);
+      const st = domStatus[String(idx)] || (has ? '待发布' : '');
+      if (has && c.status !== 'published') {
+        ctx.projects.upsertChapter(pid, { index: idx, status: 'published', platformStatus: st, publishedAt: c.publishedAt || Date.now(), publishMode: 'adopted' });
+        changes.push({ index: idx, from: c.status, to: 'published', platformStatus: st });
+      } else if (!has && c.status === 'published') {
+        ctx.projects.upsertChapter(pid, { index: idx, status: 'written', platformStatus: 'missing', error: '平台上没有这一章（已校准）' });
+        changes.push({ index: idx, from: 'published', to: 'written', platformStatus: 'missing' });
+      } else if (has) {
+        ctx.projects.upsertChapter(pid, { index: idx, platformStatus: st });
+      }
+    }
+    return { platformTotal: snap.total, platformItems: snap.items.length, localTotal: (p.chapters || []).length, changes: changes, statusMap: domStatus };
+  });
+
   // 随机抽卡：给「方向与思路」抽一组题材/身份/钩子/冲突/语气
   handle('ai:gacha', async () => require('../ai/gacha.js').draw());
 

@@ -507,6 +507,47 @@ class SiteDriver {
     return Array.isArray(rows) ? rows : [];
   }
 
+  /**
+   * 真实后台数据：直接调作者后台的章节列表接口（同一个登录会话里带 cookie），
+   * 比读 DOM 表格靠谱得多 —— 页面可能只渲染当前分卷/当前页，还会被缓存。
+   * @returns {Promise<{total:number, items:Array<{index:number,title:string,words:number,id:string}>, statusText:Object}>}
+   */
+  async platformChapters() {
+    let bookId = (this.bookNav && this.bookNav.bookId) || (String(this.cdp.wc.getURL()).match(/writer\/([0-9]+)/) || [])[1] || '';
+    if (!bookId) {
+      // 页面上的链接里常带书号（/main/writer/<bookId>/...）
+      bookId = String(await this.cdp.eval('(function(){' +
+        'var as=document.querySelectorAll("a[href]");' +
+        'for(var i=0;i<as.length;i++){var h=as[i].getAttribute("href")||"";' +
+        'var m=h.match(/\/main\/writer\/([0-9]{6,})/); if(m) return m[1];} return "";})()').catch(function () { return ''; }) || '');
+    }
+    if (!bookId) return null;
+    const res = await this.cdp.eval('(async function(bookId){' +
+      'var q="aid=2503&app_name=muye_novel&book_id="+bookId;' +
+      'var out={total:0,items:[],statusText:{}};' +
+      'try{' +
+      '  var r=await fetch("https://fanqienovel.com/api/author/chapter/chapter_list/v1?"+q+"&page_index=0&page_count=200&status=2",{credentials:"include",cache:"no-store"});' +
+      '  var j=await r.json(); var d=j.data||{}; out.total=d.total_count||0;' +
+      '  (d.item_list||[]).forEach(function(x){ out.items.push({id:String(x.item_id||""),index:Number(x.index)||0,title:String(x.title||""),words:Number(x.word_number)||0}); });' +
+      '}catch(e){ out.err=String(e&&e.message||e); }' +
+      'try{' +
+      '  var trs=document.querySelectorAll("tr");' +
+      '  for(var i=0;i<trs.length;i++){var t=(trs[i].innerText||"").replace(/\\s+/g," ").trim();' +
+      '    var m=t.match(/第\\s*(\\d+)\\s*章/); if(!m) continue;' +
+      '    var st=(t.match(/(已发布|审核中|待发布|草稿|审核未通过|已下架)/)||[])[1]||"";' +
+      '    if(st) out.statusText[m[1]]=st;' +
+      '  }' +
+      '}catch(e){}' +
+      'return out;})(' + JSON.stringify(bookId) + ')').catch(function () { return null; });
+    if (!res) return null;
+    // 顺便把平台上的「第N章」标题号对齐到 index（后台的 index 是创建序号，不等于章节号）
+    for (const it of res.items) {
+      const m = String(it.title || '').match(/第\s*(\d+)\s*章/);
+      it.chapterNo = m ? Number(m[1]) : 0;
+    }
+    return res;
+  }
+
   /** 平台上的章节进度：最新章节序号、已发布最高序号、待发布数量 */
   async platformProgress() {
     if (!(await this.onChapterManage())) {

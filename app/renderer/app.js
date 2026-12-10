@@ -1995,6 +1995,35 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
   };
 })();
 
+/* ================== 校准平台状态 ================== */
+(function initSyncStatus() {
+  const btn = document.getElementById('btnSyncStatus');
+  const out = document.getElementById('progressOut');
+  if (!btn) return;
+  btn.onclick = async function () {
+    btn.disabled = true;
+    if (out) out.textContent = '读取后台章节列表…';
+    try {
+      const r = await invoke('publish:syncStatus', { projectId: state.project && state.project.id });
+      const ch = r.changes || [];
+      const back = ch.filter(function (c) { return c.from === 'published' && c.to === 'written'; });
+      const adopt = ch.filter(function (c) { return c.to === 'published' && c.from !== 'published'; });
+      const line = '后台共 ' + r.platformTotal + ' 章｜本地 ' + r.localTotal + ' 章｜纠正 ' + ch.length + ' 条' +
+        (back.length ? '（其中 ' + back.length + ' 章本地写成已发布、后台其实没有）' : '') +
+        (adopt.length ? '（' + adopt.length + ' 章后台有、本地补记为已发布）' : '');
+      if (out) out.textContent = line;
+      toast('校准完成：' + ch.length + ' 条状态已按后台改正', ch.length ? 'ok' : 'ok');
+      if (typeof window.__refreshRetryBadge === 'function') window.__refreshRetryBadge();
+      await refreshProject();
+    } catch (e) {
+      if (out) out.textContent = '校准失败：' + e.message;
+      toast('校准失败：' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+})();
+
 /* ================== 设置导入导出 ================== */
 (function initSettingsIO() {
   const ex = document.getElementById('btnExportSettings');

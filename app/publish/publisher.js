@@ -246,6 +246,24 @@ class Publisher {
             }
             const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
             if (!res.ok) throw new Error(res.reason || '发布未确认');
+            // 页面说「已提交」不算数：回后台查一次这一章到底在不在（真机踩过：界面显示成功，后台一条都没有）
+            if (typeof driver.platformChapters === 'function') {
+              const head = String(ch.title || '').replace(/^第[0-9一二三四五六七八九十百千]+章[\s　:：、.·-]*/, '').slice(0, 8);
+              let found = null;
+              for (let w = 0; w < 6; w++) {
+                const snap = await driver.platformChapters().catch(function () { return null; });
+                if (snap && Array.isArray(snap.items)) {
+                  found = snap.items.filter(function (it) {
+                    if (Number(it.chapterNo) === Number(ch.index)) return true;
+                    return head && String(it.title || '').indexOf(head) >= 0;
+                  })[0] || null;
+                  if (found) break;
+                }
+                await sleep(2500);
+              }
+              if (!found) throw new Error('提交后后台没有这一章（平台没真正接收），已记为失败待重传');
+              emit({ type: 'meta', text: '后台已确认：第' + ch.index + '章在平台上（' + (found.words || 0) + ' 字）' });
+            }
             return res;
           }).then((r2) => {
             if (r2 === 'dry-run') { results.push({ index: ch.index, ok: true, mode: 'dry-run' }); ok = true; doneChars += countWords(ch.content); return; }
@@ -365,6 +383,24 @@ class Publisher {
             await sleep(this.settings.get('typing.afterTypeDelayMs', 1200));
             const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
             if (!res.ok) throw new Error(res.reason || '发布未确认');
+            // 页面说「已提交」不算数：回后台查一次这一章到底在不在（真机踩过：界面显示成功，后台一条都没有）
+            if (typeof driver.platformChapters === 'function') {
+              const head = String(ch.title || '').replace(/^第[0-9一二三四五六七八九十百千]+章[\s　:：、.·-]*/, '').slice(0, 8);
+              let found = null;
+              for (let w = 0; w < 6; w++) {
+                const snap = await driver.platformChapters().catch(function () { return null; });
+                if (snap && Array.isArray(snap.items)) {
+                  found = snap.items.filter(function (it) {
+                    if (Number(it.chapterNo) === Number(ch.index)) return true;
+                    return head && String(it.title || '').indexOf(head) >= 0;
+                  })[0] || null;
+                  if (found) break;
+                }
+                await sleep(2500);
+              }
+              if (!found) throw new Error('提交后后台没有这一章（平台没真正接收），已记为失败待重传');
+              emit({ type: 'meta', text: '后台已确认：第' + ch.index + '章在平台上（' + (found.words || 0) + ' 字）' });
+            }
             return res;
           }).then((r3) => {
             doneChars += countWords(ch.content);
