@@ -10,10 +10,14 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.7（最新）** | [Moyin-NovelStudio-Setup-2.0.7-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.7/Moyin-NovelStudio-Setup-2.0.7-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.7-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.7/Moyin-NovelStudio-Portable-2.0.7-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.7.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.7/Moyin-NovelStudio-Portable-2.0.7.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.6 | [Releases / v2.0.6](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.6) | 旧版，保留可回滚 |
+| **v2.0.8（最新）** | [Moyin-NovelStudio-Setup-2.0.8-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.8/Moyin-NovelStudio-Setup-2.0.8-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.8-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.8/Moyin-NovelStudio-Portable-2.0.8-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.8.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.8/Moyin-NovelStudio-Portable-2.0.8.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.7 | [Releases / v2.0.7](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.7) | 旧版，保留可回滚 |
+
+> **v2.0.8 修的是什么：续传队列被误清空**
+> 单章发布（只发第 N 章）时，续传记录是按「本轮要发的章节」算的 —— 只发 1 章，发完就以为全书传完了，直接把 `resume.json` 清掉。所以日志里明明写着「剩余章节会留在续传队列里」，实际上队列是空的，下次也不会接着传。
+> 现在改成**按整本书**统计剩余（所有有正文且未发布的章节），单章发布也不会再把队列清空。
 
 > **v2.0.7 修的是什么：「每次点发布都从头跑一遍」**
 > 日志里每章都要重走「检查登录 → 打开作品列表 → 找书 → 点章节管理」，问题在于**每个任务都会新建一个 driver**，记住的章节管理地址也就跟着丢了。

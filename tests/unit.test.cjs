@@ -2769,6 +2769,16 @@ it('typeHuman 源码：Enter 不带 text，避免一段变两段', function () {
   assert.ok(enterBlock.indexOf("text: '\\r'") < 0, 'Enter 的 keyDown 不应再带 text:\\r');
 });
 
+suite('publish/publisher.js · 续传记录覆盖整本书');
+
+it('只发一章时，剩余章节按整本书算（不会被误清空）', function () {
+  const fs2 = require('fs');
+  const src = fs2.readFileSync(path.join(APP_DIR, 'publish', 'publisher.js'), 'utf8');
+  // 这条断言防的是「按本轮 ordered 算剩余」的老写法：单章发布会把剩下 10 章当成传完
+  assert.ok(src.indexOf('const all = (project.chapters || []);') > 0, '剩余章节按整本书统计');
+  assert.ok(!/return ordered\s*\n\s*\.map\(function \(c\) \{ return Number\(c.index\); \}\)/.test(src), '不再用 ordered 算剩余');
+});
+
 suite('jobs/runner.js · 一键重传失败章节');
 
 it('onlyFailed 只挑 status=failed 且有正文的章节', function () {

@@ -133,10 +133,21 @@ class Publisher {
     // 断点续传：把「这一轮还剩哪些章」写进文件，崩了/被停了下次能接着传
     const resumeStore = p.resumeStore || null;
     const doneSet = new Set();
+    // 剩余章节要按「整本书」算，不能只看这一轮的 ordered：
+    // 单章发布（onlyIndex）时 ordered 只有 1 章，按它算会导致剩下 10 章被当成「已传完」而清空续传记录。
     const remainingIdx = function () {
-      return ordered
-        .map(function (c) { return Number(c.index); })
-        .filter(function (n) { return !doneSet.has(n); });
+      const all = (project.chapters || []);
+      const out = [];
+      for (let i = 0; i < all.length; i++) {
+        const c = all[i];
+        if (!c || !c.content) continue;
+        if (c.status === 'published') continue;
+        const n = Number(c.index) || 0;
+        if (!n || doneSet.has(n)) continue;
+        out.push(n);
+      }
+      out.sort(function (a, b) { return a - b; });
+      return out;
     };
     const saveResume = function () {
       if (!resumeStore || p.dryRunPublish) return;
@@ -146,7 +157,7 @@ class Publisher {
           platform: (p.platform || (project.run && project.run.platform) || 'fanqie'),
           platformTitle: p.platformTitle || '',
           bodyMode: p.bodyMode || 'paste',
-          total: ordered.length,
+          total: remainingIdx().length,
           remaining: remainingIdx(),
         });
       } catch (e) {}
