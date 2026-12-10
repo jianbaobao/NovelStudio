@@ -10,10 +10,20 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.8（最新）** | [Moyin-NovelStudio-Setup-2.0.8-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.8/Moyin-NovelStudio-Setup-2.0.8-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.8-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.8/Moyin-NovelStudio-Portable-2.0.8-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.8.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.8/Moyin-NovelStudio-Portable-2.0.8.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.7 | [Releases / v2.0.7](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.7) | 旧版，保留可回滚 |
+| **v2.0.9（最新）** | [Moyin-NovelStudio-Setup-2.0.9-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.9/Moyin-NovelStudio-Setup-2.0.9-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.9-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.9/Moyin-NovelStudio-Portable-2.0.9-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.9.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.9/Moyin-NovelStudio-Portable-2.0.9.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.8 | [Releases / v2.0.8](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.8) | 旧版，保留可回滚 |
+
+> **v2.0.9 修的是什么：续传跑空后报红**
+> 上一单刚好把最后一章发完时，自动接的单会拿到「没有待发布的章节」并显示成失败，看着像出事了。现在按正常收尾处理。
+>
+> 顺带验证了 v2.0.7 / v2.0.8 的连续上传链路：**一次启动把《凶手总比我晚到》第 18 到 27 章全部自动传完**。
+> ```
+> 自动续传：接着上传剩余 8 章
+> 第18章 → 第19章 → … → 第27章已发布
+> （续传队列已清空）
+> ```
 
 > **v2.0.8 修的是什么：续传队列被误清空**
 > 单章发布（只发第 N 章）时，续传记录是按「本轮要发的章节」算的 —— 只发 1 章，发完就以为全书传完了，直接把 `resume.json` 清掉。所以日志里明明写着「剩余章节会留在续传队列里」，实际上队列是空的，下次也不会接着传。

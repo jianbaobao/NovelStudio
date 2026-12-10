@@ -257,7 +257,15 @@ class JobRunner extends EventEmitter {
       if (pending.length) {
         onEvent({ type: 'meta', text: '本轮待发布：' + pending.map(c => c.index).join('、') + '（按序号升序）' });
       }
-      if (!pending.length) throw new Error('没有待发布的章节');
+      if (!pending.length) {
+        // 续传任务跑空是正常收尾（上一单刚好把最后一章发完），不该报红
+        if (spec.resume) {
+          onEvent({ type: 'meta', text: '续传队列已清空，没有需要补传的章节' });
+          this.clearResume();
+          return { published: [] };
+        }
+        throw new Error('没有待发布的章节');
+      }
       onEvent({ type: 'phase', phase: 'publish', text: spec.dryRunPublish ? '发布试跑：只填内容，不点发布' : '开始发布 ' + pending.length + ' 章' });
       const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', bodyMode: spec.bodyMode || (fresh.run && fresh.run.bodyMode) || 'paste', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8), resumeStore: this.resume, platform: spec.platform });
       // 自动接续：这一单传完如果还剩章，自动开下一单把整本传完（不用一章点一次）
