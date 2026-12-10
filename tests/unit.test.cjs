@@ -2105,6 +2105,122 @@ it('detectRefusal 不会误伤正常正文', function () {
   assert.ok(llm.detectRefusal('抱歉。rejected for security reasons'), '命中英文拒答串');
 });
 
+suite('ai/gacha.js · 随机抽卡');
+
+it('抽卡给出的五段设定都完整，且能拼成一句话', function () {
+  const gacha = req('ai/gacha.js');
+  const d = gacha.draw();
+  assert.ok(gacha.isComplete(d), '五段都抽到了');
+  assert.ok(d.text.indexOf(d.genre) === 0, '一句话以题材开头');
+  assert.ok(d.text.indexOf(d.hook) > 0, '包含钩子');
+  assert.ok(d.key.split('|').length === 5, 'key 由五段拼成');
+});
+
+it('连续两抽不会完全一样（传入上一把的 key）', function () {
+  const gacha = req('ai/gacha.js');
+  const a = gacha.draw();
+  const b = gacha.draw(a.key);
+  assert.ok(b.key !== a.key, '第二次和第一次不同');
+});
+
+it('抽卡池子里没有重复项', function () {
+  const gacha = req('ai/gacha.js');
+  gacha.FIELDS.forEach(function (k) {
+    const set = new Set(gacha.POOLS[k]);
+    assert.equal(set.size, gacha.POOLS[k].length, k + ' 池子有重复项');
+    assert.ok(gacha.POOLS[k].length >= 5, k + ' 池子太小');
+  });
+});
+
+suite('jobs/watchdog.js · 看门狗');
+
+it('有进展就一直不动手，停住两轮后判卡死', function () {
+  const { Watchdog } = req('jobs/watchdog.js');
+  let t = 0;
+  const wd = new Watchdog({ stallMs: 1000, maxStrikes: 2, now: function () { return t; }, label: '第3章' });
+  wd.beat('a');
+  t = 500;
+  assert.equal(wd.check().action, 'none', '没超时不动');
+  wd.beat('b');                       // 有进展 → 重置
+  t = 1200;
+  assert.equal(wd.check().action, 'none', '刚有进展，还不到超时');
+  t = 2400;
+  const r1 = wd.check();
+  assert.equal(r1.action, 'recover', '第一次只自愈');
+  assert.ok(/没有进展/.test(r1.message), '有说明：' + r1.message);
+  t = 3600;
+  const r2 = wd.check();
+  assert.equal(r2.action, 'abort', '第二次判卡死');
+});
+
+it('签名不变不算进展', function () {
+  const { Watchdog } = req('jobs/watchdog.js');
+  let t = 0;
+  const wd = new Watchdog({ stallMs: 1000, now: function () { return t; } });
+  assert.equal(wd.beat('x'), true, '第一次算变化');
+  assert.equal(wd.beat('x'), false, '同样的签名不算进展');
+  t = 1500;
+  assert.equal(wd.check().action, 'recover', '仍然会判超时');
+  wd.beat('y');
+  assert.equal(wd.strikes, 0, '有新进展后计数清零');
+});
+
+suite('jobs/resume.js · 断点续传记录');
+
+it('存 → 读 → 清 的完整来回', function () {
+  const { ResumeStore } = req('jobs/resume.js');
+  const file = path.join(tmpDir('resume'), 'resume.json');
+  const store = new ResumeStore(file);
+  assert.equal(store.get(), null, '一开始没有记录');
+  store.save({ projectId: 'p1', platform: 'fanqie', total: 3, remaining: [2, 3] });
+  const r = store.get();
+  assert.ok(r, '读得到');
+  assert.equal(r.projectId, 'p1');
+  assert.deepEqual(r.remaining, [2, 3], '剩余章节对得上');
+  store.save({ projectId: 'p1', total: 3, remaining: [] });
+  assert.equal(store.get(), null, '剩余为空就自动清掉');
+});
+
+it('过期记录不再续传', function () {
+  const { ResumeStore } = req('jobs/resume.js');
+  const file = path.join(tmpDir('resume-old'), 'resume.json');
+  const store = new ResumeStore(file);
+  store.save({ projectId: 'p2', total: 2, remaining: [5] });
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.updatedAt = Date.now() - 48 * 3600 * 1000;
+  fs.writeFileSync(file, JSON.stringify(raw), 'utf8');
+  assert.equal(store.get(), null, '超过 24 小时当过期');
+  assert.ok(store.get({ maxAgeMs: 72 * 3600 * 1000 }), '放宽时限就还能读到');
+});
+
+suite('sites/chapterlist.js · 平台章节解析');
+
+it('从章节管理行里解析章号 / 标题 / 状态', function () {
+  const list = req('sites/chapterlist.js');
+  const a = list.parseRow('第3章 七秒 2774 0 审核中 2026-12-09 19:43');
+  assert.equal(a.index, 3, '章号 3');
+  assert.equal(a.status, '审核中', '状态解析');
+  assert.equal(a.title, '七秒', '标题只取章名，不带字数/状态/日期');
+  const b = list.parseRow('第1章 尸体还是温的 2853 0 待发布 2026-12-09 18:35');
+  assert.equal(b.index, 1);
+  assert.equal(b.status, '待发布');
+  assert.equal(list.parseRow('章节名称 字数 错别字'), null, '表头不算章节');
+});
+
+it('汇总出平台最新章节 / 待发布数量', function () {
+  const list = req('sites/chapterlist.js');
+  const sum = list.summarize([
+    '第1章 甲 2000 0 已发布 2026-12-09 10:00',
+    '第3章 丙 2500 0 审核中 2026-12-09 19:43',
+    '第4章 丁 2600 0 待发布 2026-12-09 20:00',
+    '章节名称 字数 错别字 审核状态',
+  ]);
+  assert.equal(sum.count, 3, '三行有效');
+  assert.equal(sum.maxIndex, 4, '平台最新第 4 章');
+  assert.equal(sum.publishedMax, 3, '已进审/已发布最高第 3 章');
+  assert.equal(sum.pendingCount, 1, '一篇待发布');
+});
+
 suite('browser/pagectl.js · 按文字点击');
 
 const PCTL = req('browser/pagectl.js');

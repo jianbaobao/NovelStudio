@@ -10,10 +10,20 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.5（最新）** | [Moyin-NovelStudio-Setup-2.0.5-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.5/Moyin-NovelStudio-Setup-2.0.5-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.5-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.5/Moyin-NovelStudio-Portable-2.0.5-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.5.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.5/Moyin-NovelStudio-Portable-2.0.5.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.4 | [Releases / v2.0.4](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.4) | 旧版，保留可回滚 |
+| **v2.0.6（最新）** | [Moyin-NovelStudio-Setup-2.0.6-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.6/Moyin-NovelStudio-Setup-2.0.6-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.6-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.6/Moyin-NovelStudio-Portable-2.0.6-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.6.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.6/Moyin-NovelStudio-Portable-2.0.6.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.5 | [Releases / v2.0.5](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.5) | 旧版，保留可回滚 |
+
+> **v2.0.6 新增的四件事**
+> 1. **随机抽卡**：方向与思路旁边多了一个 `🎲 抽卡`，每次随机抽一组「题材 · 主角身份 · 钩子 · 主线冲突 · 语气」，连抽不会重样，直接填进输入框当创作方向。
+> 2. **自动识别章节管理页**：`onChapterManage()` 会同时看 URL 和页面里的「章节名称 / 新建章节 / 草稿箱」，已经在章节页就一律跳过导航，不在才跳。
+> 3. **自动续传**：每传完一章就把「还剩哪些章」写进 `resume.json`；中途崩了、被停、关应用都不怕 —— 启动时（7:00-24:00 审核时段内、记录 6 小时内）自动接着传，界面上也有「继续上次 N」按钮手动触发。
+> 4. **看门狗**：`stallTimeoutMs`（默认 180 秒）内没有任何事件就算卡住：第一次清弹层自愈，第二次直接中断本章交给重试；另外保留原来的单章硬超时（默认 9 分钟）。设置页可调这两个值。
+>
+> 还加了「平台章节进度」卡片：一键比对平台最新章节和本地最新章节，直接告诉你「已追平」还是「还差 N 章」。
+>
+> 真机验证（番茄《凶手总比我晚到》）：平台已上传到第 12 章、本地最新第 27 章 → 界面报「还差 15 章」；抽卡抽到「灵异惊悚 · 电台午夜主播 · 镜子里的那个人比现实慢半拍 · 所有证据都指向七年前那场火 · 冷硬克制，短句为主」并正确填进输入框；造一条续传记录后「继续上次 2」按钮正确出现（第 22、23 章）。
 
 > **v2.0.5 修了什么：第一次发布点不下去（真机实测出来的三个坑）**
 > 1. **「错别字未修改」确认框挡住了内容检测**：番茄点「下一步」后先弹 `检测到你还有错别字未修改，是否确定提交？`，它把「内容检测方式」压在下面，老逻辑一直在等检测框，等到超时就报「未检测到发布成功的页面反馈」。现在两种弹层在同一个循环里连续处理。

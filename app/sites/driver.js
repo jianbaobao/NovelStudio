@@ -479,10 +479,46 @@ class SiteDriver {
     if (!same) this.emit({ type: 'meta', text: '已记住章节管理地址，后续章节直接在这里新建' });
   }
 
+  /**
+   * 现在是不是就在「章节管理」页。
+   * 判定两件事：URL 上是 chapter-manage，且页面上真有章节表格/Chip（防止跳转还没完成就误判）。
+   */
+  async onChapterManage() {
+    const href = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
+    if (!/chapter-manage/.test(href)) return false;
+    const ok = await this.cdp.eval('(function(){' +
+      'var t=document.body?document.body.innerText:"";' +
+      'return /章节名称/.test(t) || /新建章节/.test(t) || /草稿箱/.test(t);})()').catch(function () { return false; });
+    return !!ok;
+  }
+
   /** 当前是不是还在本书的章节页/编辑页（在的话就不该重走整套导航） */
   async inBook() {
     const href = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
     return /chapter-manage|\/publish\//.test(href);
+  }
+
+  /** 读章节管理表格的每行文字（没有表格返回空数组） */
+  async readChapterRows() {
+    const rows = await this.cdp.eval('(function(){' +
+      'var out=[], trs=document.querySelectorAll("tr");' +
+      'for(var i=0;i<trs.length;i++){var t=(trs[i].innerText||"").replace(/\\s+/g," ").trim();' +
+      'if(!t) continue; if(t.indexOf("章节名称")>=0) continue; out.push(t);} return out;})()').catch(function () { return []; });
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  /** 平台上的章节进度：最新章节序号、已发布最高序号、待发布数量 */
+  async platformProgress() {
+    if (!(await this.onChapterManage())) {
+      const ok = await this.backToChapterManage().catch(function () { return false; });
+      if (!ok) return null;
+      await sleep(1500);
+    }
+    const rows = await this.readChapterRows();
+    const list = require('./chapterlist.js');
+    const sum = list.summarize(rows);
+    this.emit({ type: 'meta', text: '平台章节：共 ' + sum.count + ' 章，最新第 ' + sum.maxIndex + ' 章，待发布 ' + sum.pendingCount + ' 章' });
+    return sum;
   }
 
   /** 回到（已记住的）章节管理页：一次跳转搞定 */
@@ -500,8 +536,7 @@ class SiteDriver {
   /** 本章结束把页面停回章节管理页，下一章可以直接点「新建章节」 */
   async backToChapterManage() {
     if (!this.bookNav || !this.bookNav.url) return false;
-    const href = String(await this.cdp.eval('location.href').catch(function () { return ''; }));
-    if (/chapter-manage/.test(href)) return true;
+    if (await this.onChapterManage().catch(function () { return false; })) return true;
     return await this.gotoChapterManage();
   }
 

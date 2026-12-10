@@ -566,6 +566,8 @@ function fillSettings() {
   if ($('#pubAutoRetry')) $('#pubAutoRetry').value = String(s.publish.autoRetryFailed !== false);
   if ($('#pubRetryBudget')) $('#pubRetryBudget').value = Math.round((s.publish.retryBudgetMs || 300000) / 60000);
   if ($('#pubChapterTimeout')) $('#pubChapterTimeout').value = Math.round((s.publish.chapterTimeoutMs || 540000) / 60000);
+  if ($('#pubStall')) $('#pubStall').value = Math.round((s.publish.stallTimeoutMs === undefined ? 180000 : s.publish.stallTimeoutMs) / 1000);
+  if ($('#pubAutoResume')) $('#pubAutoResume').value = String(s.publish.autoResume !== false);
   $('#dataDir').textContent = state.init ? state.init.dataDir : '—';
   $('#useRefs').checked = s.writing.useTrainingRefs !== false;
   updateEngineBadge();
@@ -615,6 +617,8 @@ async function saveSettings() {
       autoRetryFailed: !$('#pubAutoRetry') || $('#pubAutoRetry').value === 'true',
       retryBudgetMs: (Number($('#pubRetryBudget') ? $('#pubRetryBudget').value : 0) || 5) * 60000,
       chapterTimeoutMs: (Number($('#pubChapterTimeout') ? $('#pubChapterTimeout').value : 0) || 9) * 60000,
+      stallTimeoutMs: (Number($('#pubStall') ? $('#pubStall').value : 180) || 0) * 1000,
+      autoResume: !$('#pubAutoResume') || $('#pubAutoResume').value === 'true',
     },
     writing: { useTrainingRefs: $('#useRefs').checked },
   };
@@ -1493,7 +1497,11 @@ function bind() {
     const v = Math.max(1, Math.min(200, Number(input.value) + Number(b.dataset.step)));
     input.value = v;
   });
-  $$('#directionChips .chip').forEach(c => c.onclick = () => { $('#direction').value = c.dataset.dir; });
+  // 注意：「抽卡」按钮也是 .chip，但它没有 data-dir，不能让它把输入框写成 "undefined"
+  $$('#directionChips .chip').forEach(c => {
+    if (!c.dataset.dir) return;
+    c.onclick = () => { $('#direction').value = c.dataset.dir; };
+  });
 
   $('#btnSaveMeta').onclick = async () => {
     if (!state.project) return;
@@ -1904,6 +1912,86 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
   };
 })();
 
+
+/* ================== 随机抽卡 ================== */
+(function initGacha() {
+  const btn = document.getElementById('btnGacha');
+  const dir = document.getElementById('direction');
+  if (!btn || !dir) return;
+  let lastKey = '';
+  btn.onclick = async function () {
+    btn.disabled = true;
+    try {
+      const d = await invoke('ai:gacha');
+      if (!d || !d.text) throw new Error('没抽到');
+      lastKey = d.key || '';
+      dir.value = d.text;
+      dir.dispatchEvent(new Event('input', { bubbles: true }));
+      toast('抽到：' + d.genre + ' · ' + d.role, 'ok');
+    } catch (e) {
+      toast('抽卡失败：' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+})();
+
+/* ================== 自动续传 ================== */
+(function initResume() {
+  const btn = document.getElementById('btnResume');
+  const badge = document.getElementById('resumeBadge');
+  if (!btn) return;
+
+  async function refresh() {
+    try {
+      const st = await invoke('publish:resumeState');
+      if (!st || !st.has) { btn.hidden = true; return; }
+      btn.hidden = false;
+      btn.title = '上次没传完：' + (st.platformTitle || '') + '，还剩 ' + st.remaining.length + ' 章（第 ' + st.remaining.join('、') + ' 章）';
+      if (badge) { badge.textContent = String(st.remaining.length); badge.hidden = false; }
+    } catch (e) { btn.hidden = true; }
+  }
+  window.__refreshResume = refresh;
+  refresh();
+  setInterval(refresh, 30000);
+
+  btn.onclick = async function () {
+    btn.disabled = true;
+    try {
+      const r = await invoke('publish:resume', {});
+      toast('继续上传剩余 ' + r.count + ' 章', 'ok');
+      appendJobLog('自动续传：剩余 ' + r.count + ' 章', 'info');
+      startJobTicker();
+    } catch (e) {
+      toast('续传失败：' + e.message, 'err');
+    } finally {
+      setTimeout(function () { btn.disabled = false; refresh(); }, 1500);
+    }
+  };
+})();
+
+/* ================== 平台章节进度 ================== */
+(function initProgress() {
+  const btn = document.getElementById('btnCheckProgress');
+  const out = document.getElementById('progressOut');
+  if (!btn || !out) return;
+  btn.onclick = async function () {
+    btn.disabled = true;
+    out.textContent = '检查中…';
+    try {
+      const r = await invoke('site:progress', { projectId: state.project && state.project.id });
+      const pg = r.platform || {};
+      const line = '平台共 ' + (pg.count || 0) + ' 章，最新第 ' + (pg.maxIndex || 0) + ' 章；本地最新第 ' + (r.localMax || 0) + ' 章 → ' +
+        (r.gap ? ('还差 ' + r.gap + ' 章没上传') : '已追平最新章节');
+      out.textContent = line;
+      toast(r.gap ? ('还差 ' + r.gap + ' 章没上传') : '已追平最新章节', r.gap ? 'err' : 'ok');
+    } catch (e) {
+      out.textContent = '检查失败：' + e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+})();
 
 /* ================== 设置导入导出 ================== */
 (function initSettingsIO() {

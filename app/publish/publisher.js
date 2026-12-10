@@ -26,7 +26,9 @@ class Publisher {
    */
   async run(p) {
     const { project, chapters, driver, onEvent, signal } = p;
-    const emit = (e) => { if (onEvent) onEvent(e); };
+    // 看门狗靠它判断「有没有在动」：任何一条事件都算一次心跳
+    let lastEventAt = Date.now();
+    const emit = (e) => { lastEventAt = Date.now(); if (onEvent) onEvent(e); };
     const pub = this.settings.get('publish');
     const results = [];
     let totalChars = chapters.reduce((s, c) => s + countWords(c.content || ''), 0);
@@ -83,9 +85,29 @@ class Publisher {
       return (Number(a.index) || 0) - (Number(b.index) || 0);
     });
     const perChapterMs = Number(this.settings.get('publish.chapterTimeoutMs', 0)) || 9 * 60 * 1000;
+    // 看门狗：单章「多久没有任何进展」就判卡死（默认 180 秒）
+    const stallMs = Number(this.settings.get('publish.stallTimeoutMs', 180000)) || 180000;
     const withWatchdog = async (label, fn) => {
       let timer = null;
+      let stallTimer = null;
+      let strikes = 0;
       try {
+        lastEventAt = Date.now();
+        if (stallMs > 0) {
+          stallTimer = setInterval(function () {
+            const idle = Date.now() - lastEventAt;
+            if (idle < stallMs) return;
+            strikes += 1;
+            lastEventAt = Date.now();
+            if (strikes >= 2) {
+              emit({ type: 'warn', text: '看门狗：' + label + '已 ' + Math.round(idle / 1000) + ' 秒没有任何进展，中断本章交给重试' });
+              if (stallTimer) clearInterval(stallTimer);
+              return;
+            }
+            emit({ type: 'warn', text: '看门狗：' + label + '已 ' + Math.round(idle / 1000) + ' 秒没有进展，先清一次弹层再等' });
+            try { if (driver.dismissBlockingModals) driver.dismissBlockingModals(); } catch (e) {}
+          }, 15000);
+        }
         return await Promise.race([
           fn(),
           new Promise(function (_, reject) {
@@ -93,9 +115,42 @@ class Publisher {
               reject(new Error(label + '超过 ' + Math.round(perChapterMs / 1000) + ' 秒没有进展，已强制跳过（避免整单卡死）'));
             }, perChapterMs);
           }),
+          new Promise(function (_, reject) {
+            const check = setInterval(function () {
+              if (strikes >= 2) { clearInterval(check); reject(new Error('看门狗：' + label + '卡住超过 ' + Math.round(stallMs / 1000) + ' 秒，已中断本章')); }
+            }, 5000);
+            if (timer && timer.unref) timer.unref();
+            setTimeout(function () { clearInterval(check); }, perChapterMs + 5000);
+          }),
         ]);
-      } finally { if (timer) clearTimeout(timer); }
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (stallTimer) clearInterval(stallTimer);
+      }
     };
+
+    // 断点续传：把「这一轮还剩哪些章」写进文件，崩了/被停了下次能接着传
+    const resumeStore = p.resumeStore || null;
+    const doneSet = new Set();
+    const remainingIdx = function () {
+      return ordered
+        .map(function (c) { return Number(c.index); })
+        .filter(function (n) { return !doneSet.has(n); });
+    };
+    const saveResume = function () {
+      if (!resumeStore || p.dryRunPublish) return;
+      try {
+        resumeStore.save({
+          projectId: project.id,
+          platform: (p.platform || (project.run && project.run.platform) || 'fanqie'),
+          platformTitle: p.platformTitle || '',
+          bodyMode: p.bodyMode || 'paste',
+          total: ordered.length,
+          remaining: remainingIdx(),
+        });
+      } catch (e) {}
+    };
+    saveResume();
 
     for (let i = 0; i < ordered.length; i++) {
       if (signal && signal.aborted) break;
@@ -186,6 +241,8 @@ class Publisher {
             this.projects.upsertChapter(project.id, {
               index: ch.index, status: 'published', publishedAt: Date.now(), publishMode: r2.mode,
             });
+            doneSet.add(Number(ch.index));
+            saveResume();
             emit({ type: 'chapter:done', index: ch.index, title: ch.title, percent: (doneChars / Math.max(1, totalChars)) * 100, mode: r2.mode });
             if (this.logger) this.logger.ok('publish', '第' + ch.index + '章已发布（' + r2.mode + '）');
             results.push({ index: ch.index, ok: true, mode: r2.mode });
@@ -312,6 +369,29 @@ class Publisher {
         }
       }
     }
+
+    // 全部发完就清掉续传记录；没发完就留着，下次启动接着传
+    if (resumeStore && remainingIdx().length === 0) { try { resumeStore.clear(); } catch (e) {} }
+    else if (resumeStore) saveResume();
+
+    // 自动识别「有没有传到最新章节」：拿平台上的最新章节号和本地最新章比
+    try {
+      if (typeof driver.platformProgress === 'function') {
+        const prog = await driver.platformProgress();
+        const localMax = (project.chapters || []).reduce(function (m, c) {
+          return c && c.content ? Math.max(m, Number(c.index) || 0) : m;
+        }, 0);
+        if (prog) {
+          const gap = Math.max(0, localMax - Number(prog.maxIndex || 0));
+          emit({
+            type: gap ? 'warn' : 'meta',
+            text: '平台最新第 ' + (prog.maxIndex || 0) + ' 章 / 本地最新第 ' + localMax + ' 章：' +
+              (gap ? ('还差 ' + gap + ' 章没上传') : '已追平最新章节'),
+          });
+          if (gap) emit({ type: 'meta', text: '剩余章节会留在续传队列里，下次发布会自动接着传' });
+        }
+      }
+    } catch (e) {}
 
     emit({ type: 'done', results: results });
     return results;

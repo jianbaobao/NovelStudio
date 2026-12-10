@@ -1,6 +1,8 @@
 'use strict';
 const { EventEmitter } = require('events');
+const path = require('path');
 const { newId, sleep, countWords } = require('../util/core.js');
+const { ResumeStore } = require('./resume.js');
 
 class JobRunner extends EventEmitter {
   constructor(deps) {
@@ -10,7 +12,15 @@ class JobRunner extends EventEmitter {
     this.queue = [];
     this.running = false;
     this.current = null;
+    // 断点续传文件：<数据目录>/resume.json
+    const dataDir = (deps && (deps.dir || deps.dataDir)) || process.cwd();
+    this.resume = new ResumeStore(path.join(dataDir, 'resume.json'));
   }
+
+  /** 读取上次没传完的章节（没有则 null） */
+  pendingResume() { return this.resume ? this.resume.get() : null; }
+  /** 清掉续传记录 */
+  clearResume() { return this.resume ? this.resume.clear() : false; }
 
   create(spec) {
     const job = {
@@ -231,6 +241,14 @@ class JobRunner extends EventEmitter {
       let pending = fresh.chapters
         .filter(c => c.content && c.status !== 'published')
         .sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+      // 自动续传：从上次没传完的地方接着传（spec.resume === true）
+      const savedResume = this.pendingResume();
+      if (spec.resume && savedResume && savedResume.projectId === spec.projectId) {
+        const left = new Set(savedResume.remaining.map(Number));
+        const before = pending.length;
+        pending = pending.filter(c => left.has(Number(c.index)));
+        onEvent({ type: 'phase', phase: 'resume', text: '自动续传：上次还剩 ' + before + ' 章没传，这次从第 ' + (pending[0] ? pending[0].index : '?') + ' 章接着传（共 ' + pending.length + ' 章）' });
+      }
       if (spec.onlyIndex) pending = pending.filter(c => Number(c.index) === Number(spec.onlyIndex));
       // 一键重传：只挑失败的，不动其他章节
       if (spec.onlyFailed) pending = pending.filter(c => c.status === 'failed');
@@ -241,7 +259,7 @@ class JobRunner extends EventEmitter {
       }
       if (!pending.length) throw new Error('没有待发布的章节');
       onEvent({ type: 'phase', phase: 'publish', text: spec.dryRunPublish ? '发布试跑：只填内容，不点发布' : '开始发布 ' + pending.length + ' 章' });
-      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', bodyMode: spec.bodyMode || (fresh.run && fresh.run.bodyMode) || 'paste', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8) });
+      const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', bodyMode: spec.bodyMode || (fresh.run && fresh.run.bodyMode) || 'paste', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8), resumeStore: this.resume, platform: spec.platform });
       return { published: res };
     }
 

@@ -56,6 +56,7 @@
           <div class="head-actions">
             <button class="btn ghost" id="btnPlan"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg>生成设定与大纲</button>
             <button class="btn ghost" id="btnRetryFailed" title="只重新上传上次失败的章节"><svg viewBox="0 0 24 24"><use href="#i-upload"/></svg>重传失败<span id="retryFailedBadge" class="chip-status" hidden>0</span></button>
+            <button class="btn ghost" id="btnResume" title="上次没传完的章节，从这里接着传" hidden><svg viewBox="0 0 24 24"><use href="#i-play"/></svg>继续上次<span id="resumeBadge" class="chip-status" hidden>0</span></button>
             <button class="btn primary" id="btnAutopilot"><svg viewBox="0 0 24 24"><use href="#i-play"/></svg>自动创作 + 上架</button>
           </div>
         </div>
@@ -73,12 +74,23 @@
             <div class="card-head"><h2>方向与思路</h2><span class="hint">写下你想写的方向，AI 会据此推演题材、书名、主角与节奏</span></div>
             <textarea id="direction" class="input area" rows="4" placeholder="例如：都市灵异 + 外科医生主角，开局被死者家属塞了一张写着自己名字的病危通知书，要求节奏快、每章一个反转、男主冷静克制。"></textarea>
             <div class="chips" id="directionChips">
+              <button class="chip" id="btnGacha" title="随机抽一组题材/身份/钩子/冲突/语气，可反复抽">🎲 抽卡</button>
               <button class="chip" data-dir="都市异能，主角是被裁员的算法工程师，意外获得能看见他人“命运漏洞”的能力，风格冷峻、节奏快，每章一个反转。">都市异能 · 命运漏洞</button>
               <button class="chip" data-dir="玄幻仙侠，主角是宗门里最没天赋的杂役，靠一本会自己写字的旧书逆袭，爽点密集、打脸频繁。">玄幻仙侠 · 杂役逆袭</button>
               <button class="chip" data-dir="悬疑灵异，雨夜小城连环失踪案，主角是刚调来的刑警，文风阴冷克制，章末必留钩子。">悬疑灵异 · 连环失踪</button>
             </div>
           </div>
 
+          <div class="card" id="progressCard">
+            <div class="card-head">
+              <h2>平台章节进度</h2>
+              <span class="hint">自动识别平台是否已经传到最新章节；差着就点「继续上次」</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn ghost small" id="btnCheckProgress" type="button">检查平台进度</button>
+              <span class="hint" id="progressOut">还没检查</span>
+            </div>
+          </div>
           <div class="card controls">
             <div class="card-head"><h2>创作参数</h2></div>
             <div class="grid-3">
@@ -343,6 +355,8 @@
               <div class="field"><label>失败自动补传</label><select class="input" id="pubAutoRetry"><option value="true">开启</option><option value="false">关闭</option></select></div>
               <div class="field"><label>补传时间上限 (分钟)</label><input class="input" id="pubRetryBudget" type="number" min="1" max="60"></div>
               <div class="field"><label>单章超时 (分钟)</label><input class="input" id="pubChapterTimeout" type="number" min="1" max="60"></div>
+              <div class="field"><label>看门狗·无进展 (秒)</label><input class="input" id="pubStall" type="number" min="0" max="1800" placeholder="180"></div>
+              <div class="field"><label>自动续传</label><select class="input" id="pubAutoResume"><option value="true">开启</option><option value="false">关闭</option></select></div>
               <div class="field"><label>设置迁移</label>
                 <div style="display:flex;gap:8px">
                   <button class="btn ghost small" id="btnExportSettings" type="button">导出</button>

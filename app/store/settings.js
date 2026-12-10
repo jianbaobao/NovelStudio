@@ -55,6 +55,10 @@ const DEFAULTS = {
     autoRetryFailed: true,
     // 单章看门狗：超过这个时间没有进展就强制跳过，避免整单卡死
     chapterTimeoutMs: 540000,
+    // 看门狗：单章「多久完全没有任何进展」就判卡死（毫秒）；0 = 关闭
+    stallTimeoutMs: 180000,
+    // 启动后自动接着上传上次没传完的章节
+    autoResume: true,
   },
   sites: {
     fanqie: {

@@ -495,6 +495,62 @@ function registerIpc() {
     return { count: failed.length, job: ctx.runner.serialize(job) };
   });
 
+  // 续传状态：上次没传完的章节（界面上的「继续上次」按钮用）
+  handle('publish:resumeState', async () => {
+    const r = ctx.runner.pendingResume();
+    if (!r) return { has: false };
+    const p = ctx.projects.get(r.projectId);
+    const name = p ? ((p.run && p.run.platformTitle) || p.name) : '';
+    return { has: true, projectId: r.projectId, platform: r.platform, platformTitle: r.platformTitle || name, remaining: r.remaining, total: r.total, updatedAt: r.updatedAt };
+  });
+  // 清掉续传记录（用户手动放弃时）
+  handle('publish:clearResume', async () => ({ cleared: ctx.runner.clearResume() }));
+  // 接着上次传：记一个 resume 任务，只处理续传文件里的章节
+  handle('publish:resume', async (payload) => {
+    const r = ctx.runner.pendingResume();
+    if (!r) throw new Error('没有需要续传的章节');
+    const p = ctx.projects.get(r.projectId);
+    if (!p) throw new Error('续传的作品已不存在');
+    const job = ctx.runner.create({
+      type: 'publish',
+      projectId: r.projectId,
+      platform: (payload && payload.platform) || r.platform || 'fanqie',
+      chaptersPerRun: r.remaining.length,
+      resume: true,
+      createBook: false,
+      fillBookMeta: false,
+      bodyMode: r.bodyMode || (p.run && p.run.bodyMode) || 'paste',
+      platformTitle: r.platformTitle || '',
+    });
+    return { count: r.remaining.length, job: ctx.runner.serialize(job) };
+  });
+  // 平台章节进度：自动识别是否已传到最新章节
+  handle('site:progress', async (payload) => {
+    const pid = payload && payload.projectId;
+    const p = pid ? ctx.projects.get(pid) : null;
+    const tab = browser.active && browser.active();
+    if (!tab) throw new Error('没有打开的浏览器标签');
+    const cfg = ctx.settings.get('sites.' + tab.site, null);
+    if (!cfg) throw new Error('未配置平台：' + tab.site);
+    const Cdp = require('../browser/cdp.js').Cdp;
+    const SiteDriver = require('../sites/driver.js').SiteDriver;
+    const cdp = new Cdp(tab.view.webContents, ctx.logger);
+    const drv = new SiteDriver({ cdp: cdp, site: tab.site, cfg: cfg, settings: ctx.settings, logger: ctx.logger });
+    const title = p ? ((p.run && p.run.platformTitle) || p.name) : '';
+    if (title) drv.lastMeta = { title: title };
+    if (!(await drv.onChapterManage().catch(function () { return false; }))) {
+      if (!(await drv.openBook({ title: title }, {}).catch(function () { return false; }))) {
+        throw new Error('没能进入章节管理页');
+      }
+    }
+    const prog = await drv.platformProgress();
+    const localMax = p ? (p.chapters || []).reduce(function (mm, c) { return c && c.content ? Math.max(mm, Number(c.index) || 0) : mm; }, 0) : 0;
+    return { platform: prog, localMax: localMax, gap: Math.max(0, localMax - Number((prog && prog.maxIndex) || 0)) };
+  });
+
+  // 随机抽卡：给「方向与思路」抽一组题材/身份/钩子/冲突/语气
+  handle('ai:gacha', async () => require('../ai/gacha.js').draw());
+
   // 失败章节统计（界面上的角标用）
   handle('publish:failedCount', async (payload) => {
     const pid = payload && payload.projectId;
@@ -888,6 +944,29 @@ app.whenReady().then(async () => {
       setTimeout(() => { isQuitting = true; app.exit(0); }, 500);
     })();
     return;
+  }
+
+  // 自动续传：启动后如果有上次没传完的章节，自动接着传
+  // 条件：开关打开 + 记录不超过 6 小时 + 在番茄审核时段（7:00-24:00）+ 作品还在
+  if (process.env.NS_NO_AUTO_RESUME !== '1') {
+    setTimeout(async function () {
+      try {
+        if (ctx.settings.get('publish.autoResume', true) === false) return;
+        const r = ctx.runner.pendingResume();
+        if (!r) return;
+        if (Date.now() - (r.updatedAt || 0) > 6 * 3600 * 1000) { ctx.runner.clearResume(); return; }
+        const hour = new Date().getHours();
+        if (hour < 7 || hour >= 24) { ctx.logger.info('publish', '有未完成的发布（剩 ' + r.remaining.length + ' 章），现在不在审核时段，7 点后再续传'); return; }
+        if (!ctx.projects.get(r.projectId)) { ctx.runner.clearResume(); return; }
+        ctx.logger.info('publish', '自动续传：接着上传剩余 ' + r.remaining.length + ' 章');
+        const job = ctx.runner.create({
+          type: 'publish', projectId: r.projectId, platform: r.platform || 'fanqie',
+          chaptersPerRun: r.remaining.length, resume: true, createBook: false, fillBookMeta: false,
+          bodyMode: r.bodyMode || 'paste', platformTitle: r.platformTitle || '',
+        });
+        send('job:update', ctx.runner.serialize(job));
+      } catch (e) { ctx.logger.warn('publish', '自动续传失败：' + e.message); }
+    }, 20000);
   }
 
   // 一次性页面分析（走 e2e 已验证的启动路径，避免自定义 CLI 开关被 Chromium 吞掉）
