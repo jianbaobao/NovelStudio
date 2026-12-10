@@ -568,6 +568,7 @@ function fillSettings() {
   if ($('#pubChapterTimeout')) $('#pubChapterTimeout').value = Math.round((s.publish.chapterTimeoutMs || 540000) / 60000);
   if ($('#pubStall')) $('#pubStall').value = Math.round((s.publish.stallTimeoutMs === undefined ? 180000 : s.publish.stallTimeoutMs) / 1000);
   if ($('#pubAutoResume')) $('#pubAutoResume').value = String(s.publish.autoResume !== false);
+  if ($('#pubAutoContinue')) $('#pubAutoContinue').value = String(s.publish.autoContinue !== false);
   $('#dataDir').textContent = state.init ? state.init.dataDir : '—';
   $('#useRefs').checked = s.writing.useTrainingRefs !== false;
   updateEngineBadge();
@@ -619,6 +620,7 @@ async function saveSettings() {
       chapterTimeoutMs: (Number($('#pubChapterTimeout') ? $('#pubChapterTimeout').value : 0) || 9) * 60000,
       stallTimeoutMs: (Number($('#pubStall') ? $('#pubStall').value : 180) || 0) * 1000,
       autoResume: !$('#pubAutoResume') || $('#pubAutoResume').value === 'true',
+      autoContinue: !$('#pubAutoContinue') || $('#pubAutoContinue').value === 'true',
     },
     writing: { useTrainingRefs: $('#useRefs').checked },
   };

@@ -260,6 +260,29 @@ class JobRunner extends EventEmitter {
       if (!pending.length) throw new Error('没有待发布的章节');
       onEvent({ type: 'phase', phase: 'publish', text: spec.dryRunPublish ? '发布试跑：只填内容，不点发布' : '开始发布 ' + pending.length + ' 章' });
       const res = await publisher.run({ project: fresh, chapters: pending, driver: drv, onEvent, signal: signal, dryRunPublish: !!spec.dryRunPublish, fillMeta: !!spec.fillMeta, platformTitle: spec.platformTitle || (fresh.run && fresh.run.platformTitle) || '', bodyMode: spec.bodyMode || (fresh.run && fresh.run.bodyMode) || 'paste', speed: spec.typingSpeed || this.deps.settings.get('typing.speed', 1.8), resumeStore: this.resume, platform: spec.platform });
+      // 自动接续：这一单传完如果还剩章，自动开下一单把整本传完（不用一章点一次）
+      if (!spec.dryRunPublish && !job.cancelRequested) {
+        try {
+          const left = this.pendingResume();
+          const autoContinue = this.deps.settings.get('publish.autoContinue', true) !== false;
+          const hour = new Date().getHours();
+          const okCount = res.filter(function (r) { return r && r.ok; }).length;
+          if (autoContinue && left && left.projectId === spec.projectId && left.remaining.length &&
+              okCount > 0 && hour >= 7 && hour < 24 && !this.continuePending) {
+            onEvent({ type: 'meta', text: '还剩 ' + left.remaining.length + ' 章没传，10 秒后自动接着传（不用一章点一次）' });
+            this.continuePending = true;
+            setTimeout(() => {
+              this.continuePending = false;
+              if (this.current) return;   // 有别的任务在跑就交给「继续上次」按钮
+              this.create({
+                type: 'publish', projectId: left.projectId, platform: left.platform || 'fanqie',
+                chaptersPerRun: left.remaining.length, resume: true, createBook: false, fillBookMeta: false,
+                bodyMode: left.bodyMode || 'paste', platformTitle: left.platformTitle || '',
+              });
+            }, 10000);
+          }
+        } catch (e) {}
+      }
       return { published: res };
     }
 

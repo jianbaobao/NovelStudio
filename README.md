@@ -10,10 +10,28 @@
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **v2.0.6（最新）** | [Moyin-NovelStudio-Setup-2.0.6-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.6/Moyin-NovelStudio-Setup-2.0.6-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
-|  | [Moyin-NovelStudio-Portable-2.0.6-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.6/Moyin-NovelStudio-Portable-2.0.6-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
-|  | [Moyin-NovelStudio-Portable-2.0.6.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.6/Moyin-NovelStudio-Portable-2.0.6.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
-| v2.0.5 | [Releases / v2.0.5](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.5) | 旧版，保留可回滚 |
+| **v2.0.7（最新）** | [Moyin-NovelStudio-Setup-2.0.7-x64.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.7/Moyin-NovelStudio-Setup-2.0.7-x64.exe) | 安装版（79 MB）：选目录、建快捷方式、可卸载 —— **推荐** |
+|  | [Moyin-NovelStudio-Portable-2.0.7-x64.zip](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.7/Moyin-NovelStudio-Portable-2.0.7-x64.zip) | ZIP 便携版（108 MB）：解压到任意目录，运行 `墨引.exe`，**不写临时目录** |
+|  | [Moyin-NovelStudio-Portable-2.0.7.exe](https://github.com/jianbaobao/NovelStudio/releases/download/v2.0.7/Moyin-NovelStudio-Portable-2.0.7.exe) | 单文件便携版（78 MB）：首次启动自解压到 `%TEMP%`，磁盘紧张时容易出错 |
+| v2.0.6 | [Releases / v2.0.6](https://github.com/jianbaobao/NovelStudio/releases/tag/v2.0.6) | 旧版，保留可回滚 |
+
+> **v2.0.7 修的是什么：「每次点发布都从头跑一遍」**
+> 日志里每章都要重走「检查登录 → 打开作品列表 → 找书 → 点章节管理」，问题在于**每个任务都会新建一个 driver**，记住的章节管理地址也就跟着丢了。
+> - **浏览器会话跨任务复用**：同一平台在一个应用会话里只保留一个 driver，第二次任务直接命中「已在章节管理页，跳过登录与作品导航」
+> - **登录状态只查一次**：`loginChecked` 之后不再每单重复检查
+> - **传完自动接下一单**：一单结束如果还剩章，10 秒后自动开下一单把整本传完（设置里可关）
+>
+> 真机对比（番茄《凶手总比我晚到》第 15、16 章）：
+> ```
+> # 第 15 章（冷启动，第一节仍要导航）
+> 检查作者后台登录状态… → 打开作品列表 → 点击作品卡片 → 已记住章节管理地址
+>
+> # 第 16 章（同一个应用会话）
+> 已在章节管理页，跳过登录与作品导航
+> 直接回到章节管理页（不再重走作品列表）
+> 已在《凶手总比我晚到》章节页，跳过重新进入
+> 「新建章节」是链接，直接跳到 …/publish/?enter_from=newchapter
+> ```
 
 > **v2.0.6 新增的四件事**
 > 1. **随机抽卡**：方向与思路旁边多了一个 `🎲 抽卡`，每次随机抽一组「题材 · 主角身份 · 钩子 · 主线冲突 · 语气」，连抽不会重样，直接填进输入框当创作方向。

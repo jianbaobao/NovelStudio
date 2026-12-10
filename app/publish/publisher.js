@@ -36,7 +36,8 @@ class Publisher {
     const started = Date.now();
 
     // 0. 先确认已登录（没登录时后面每一步都会莫名其妙失败，不如在这里停下来等你）
-    if (typeof driver.openWorkbench === 'function') {
+    // 同一个浏览器会话里登录状态已经确认过就不再重复检查（每章都查一次白等好几秒）
+    if (typeof driver.openWorkbench === 'function' && !driver.loginChecked) {
       emit({ type: 'phase', phase: 'login', text: '检查作者后台登录状态…' });
       try {
         await driver.openWorkbench({ isAborted: () => signal && signal.aborted });

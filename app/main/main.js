@@ -178,6 +178,11 @@ async function ensureSiteTab(key, pathname) {
   return tab;
 }
 
+// 同一平台在一个会话里只保留一个 driver 实例：
+// bookNav（记住的章节管理地址）这类状态才能跨任务复用，
+// 否则每开一个任务都要重新走一遍「登录 → 作品列表 → 点卡片」。
+const driverCache = new Map();
+
 async function getDriver(projectId, platform, onEvent) {
   const key = platform || 'fanqie';
   let cfg = ctx.settings.get('sites.' + key, null);
@@ -186,6 +191,31 @@ async function getDriver(projectId, platform, onEvent) {
 
   const existing = Array.from(browser.tabs.values()).find(t => t.site === key);
   let tab = existing;
+  // 已有可用的 driver（同一个 webContents 还活着）：直接复用，跳过重新登录/重新进作品
+  const cached = driverCache.get(key);
+  if (cached && cached.cdp && cached.cdp.wc && !cached.cdp.wc.isDestroyed()) {
+    const wcNow = tab && tab.view && tab.view.webContents;
+    if (!wcNow || cached.cdp.wc === wcNow) {
+      cached.emit = (e) => { if (onEvent) onEvent(e); };
+      cached.cfg = Object.assign({}, cfg, { baseUrl: baseUrl });
+      cached.settings = ctx.settings;
+      if (tab) browser.activate(tab.id);
+      const href = String(cached.cdp.wc.getURL() || '');
+      const warm = /\/main\/writer\//.test(href) && !/login|passport|signin/i.test(href);
+      if (warm && await cached.onChapterManage().catch(function () { return false; })) {
+        cached.loginChecked = true;
+        cached.emit({ type: 'meta', text: '已在章节管理页，跳过登录与作品导航' });
+        return cached;
+      }
+      if (warm && cached.bookNav && cached.bookNav.url) {
+        cached.loginChecked = true;
+        cached.emit({ type: 'meta', text: '复用上次的浏览器会话，不再重新登录' });
+        return cached;
+      }
+      await cached.openWorkbench({ loginTimeoutMs: Number(process.env.NS_LOGIN_WAIT_MS || 600000), isAborted: () => false });
+      return cached;
+    }
+  }
   if (!tab) {
     tab = browser.create({
       url: baseUrl + (cfg.loginPath || '/'),
@@ -200,6 +230,8 @@ async function getDriver(projectId, platform, onEvent) {
   const cdp = new Cdp(tab.view.webContents, ctx.logger);
   const driver = new SiteDriver({ cdp, site: key, cfg: Object.assign({}, cfg, { baseUrl: baseUrl }), settings: ctx.settings, logger: ctx.logger, emit: (e) => onEvent && onEvent(e) });
   await driver.openWorkbench({ loginTimeoutMs: Number(process.env.NS_LOGIN_WAIT_MS || 600000), isAborted: () => false });
+  driver.loginChecked = true;
+  driverCache.set(key, driver);
   return driver;
 }
 

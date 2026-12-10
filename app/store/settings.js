@@ -59,6 +59,8 @@ const DEFAULTS = {
     stallTimeoutMs: 180000,
     // 启动后自动接着上传上次没传完的章节
     autoResume: true,
+    // 一单传完还剩章就自动开下一单（把整本连续传完，不用一章点一次）
+    autoContinue: true,
   },
   sites: {
     fanqie: {

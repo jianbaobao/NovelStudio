@@ -517,7 +517,7 @@ class SiteDriver {
     const rows = await this.readChapterRows();
     const list = require('./chapterlist.js');
     const sum = list.summarize(rows);
-    this.emit({ type: 'meta', text: '平台章节：共 ' + sum.count + ' 章，最新第 ' + sum.maxIndex + ' 章，待发布 ' + sum.pendingCount + ' 章' });
+    this.emit({ type: 'meta', text: '平台章节：最新第 ' + sum.maxIndex + ' 章，待发布 ' + sum.pendingCount + ' 章' });
     return sum;
   }
 
