@@ -1,7 +1,7 @@
 {
   "name": "novelstudio",
   "productName": "墨引",
-  "version": "2.0.11",
+  "version": "2.0.12",
   "description": "墨引 · AI 小说工坊：内置浏览器 / AI 创作工作区 / 训练数据库 / 真人打字仿真 / 自动上架",
   "main": "app/main/main.js",
   "private": true,

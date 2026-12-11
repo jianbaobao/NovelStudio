@@ -212,10 +212,15 @@ class Publisher {
               throw new Error('章节序号没写进「' + ch.index + '」，为避免顺序错乱已中止本章');
             }
             await driver.fillChapterTitle(ch.title || ('第' + ch.index + '章'));
-            const bodyModeNow = (p && p.bodyMode) || 'paste';
+            let bodyModeNow = (p && p.bodyMode) || 'paste';
+    // 真番茄的编辑器不认程序化粘贴：正文不会进它的文档状态，提交后后台是 0 字。
+    // 所以实站一律走逐字打字（粘贴只在仿真站/其他平台用）。
+    if (driver && driver.site === 'fanqie' && bodyModeNow === 'paste') {
+      bodyModeNow = 'type';
+    }
             emit({ type: 'phase', phase: 'typing', text: (bodyModeNow === 'type' ? '开始逐字写入第 ' : '开始粘贴正文：第 ') + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
 
-            const modeNow = this._forceType ? 'type' : ((p && p.bodyMode) || 'paste');
+            const modeNow = this._forceType ? 'type' : bodyModeNow;
             if (this._forceType) emit({ type: 'warn', text: '上次粘贴的正文平台没保存，本章改用逐字打字' });
             const speedOpt = Object.assign(
               { mode: modeNow },
@@ -246,7 +251,12 @@ class Publisher {
               this.projects.upsertChapter(project.id, { index: ch.index, verifyWords: pageWords, status: 'written' });
               return 'dry-run';
             }
-            const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            let res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            if (!res.ok && /提交频繁|稍后再试/.test(String(res.reason || ''))) {
+              emit({ type: 'warn', text: '番茄提示「提交频繁」，等 70 秒再试一次' });
+              await sleep(70000);
+              res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            }
             if (!res.ok) throw new Error(res.reason || '发布未确认');
             // 页面说「已提交」不算数：回后台查一次这一章到底在不在（真机踩过：界面显示成功，后台一条都没有）
             if (typeof driver.platformChapters === 'function') {
@@ -390,7 +400,12 @@ class Publisher {
               isAborted: () => (signal && signal.aborted),
             });
             await sleep(this.settings.get('typing.afterTypeDelayMs', 1200));
-            const res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            let res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            if (!res.ok && /提交频繁|稍后再试/.test(String(res.reason || ''))) {
+              emit({ type: 'warn', text: '番茄提示「提交频繁」，等 70 秒再试一次' });
+              await sleep(70000);
+              res = await driver.publish({ timeout: 30000, title: ch.title, isAborted: () => (signal && signal.aborted) });
+            }
             if (!res.ok) throw new Error(res.reason || '发布未确认');
             // 页面说「已提交」不算数：回后台查一次这一章到底在不在（真机踩过：界面显示成功，后台一条都没有）
             if (typeof driver.platformChapters === 'function') {

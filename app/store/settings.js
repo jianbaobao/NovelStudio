@@ -61,6 +61,8 @@ const DEFAULTS = {
     autoResume: true,
     // 一单传完还剩章就自动开下一单（把整本连续传完，不用一章点一次）
     autoContinue: true,
+    // 发布设置里的「是否使用AI」：default 保持番茄预选 / yes / no
+    aiDeclare: 'default',
   },
   sites: {
     fanqie: {

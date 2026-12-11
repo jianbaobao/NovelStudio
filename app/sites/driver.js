@@ -2019,12 +2019,15 @@ class SiteDriver {
 
     const pageText0 = await this.cdp.eval('(function(){return document.body?document.body.innerText:""})()').catch(function () { return ''; });
     if (/发布设置|立即发布|定时发布|确认提交/.test(String(pageText0))) {
-      // 3.1 是否使用AI → 「是」（arco-radio 是 label 包 input，必须操作 label/input 本身）
+      // 3.1 是否使用AI：默认保持番茄自己的预选（不替用户下结论），可在设置里改成 是 / 否
+      const aiWant = String(this.settings.get('publish.aiDeclare', 'default') || 'default');
+      const aiLabel = aiWant === 'yes' ? '是' : (aiWant === 'no' ? '否' : '');
+      if (aiLabel) {
       const aiSel = await this.cdp.eval('(function(){' +
         'var labels=document.querySelectorAll("label.arco-radio,[class*=arco-radio]");' +
         'for(var i=0;i<labels.length;i++){var e=labels[i];' +
         'var t=(e.textContent||"").replace(/\\s+/g," ").trim();' +
-        'if(t!=="是") continue;' +
+        'if(t!==' + JSON.stringify(aiLabel) + ') continue;' +
         'var inp=e.querySelector("input[type=radio]");' +
         'if(inp){ inp.click(); if(!inp.checked){ inp.checked=true; inp.dispatchEvent(new Event("change",{bubbles:true})); } }' +
         'e.click();' +
@@ -2033,13 +2036,20 @@ class SiteDriver {
         'return null;})()').catch(function () { return null; });
       if (aiSel) {
         // 如果 DOM 操作没选中，用真实鼠标补点
-        const isChecked = await this.cdp.eval('(function(){var rs=document.querySelectorAll(".arco-radio-checked");' +
-          'for(var i=0;i<rs.length;i++){if((rs[i].textContent||"").trim()==="是") return true;} return false;})()').catch(function () { return false; });
+        const checkedOf = function (label) {
+          return this.cdp.eval('(function(){var rs=document.querySelectorAll(".arco-radio-checked");' +
+            'for(var i=0;i<rs.length;i++){if((rs[i].textContent||"").trim()===' + JSON.stringify(label) + ') return true;} return false;})()').catch(function () { return false; });
+        }.bind(this);
+        const isChecked = await checkedOf(aiLabel);
         if (!isChecked && aiSel.x >= 0) { await this.cdp.click(aiSel.x, aiSel.y); await sleep(400); }
-        const nowChecked = await this.cdp.eval('(function(){var rs=document.querySelectorAll(".arco-radio-checked");' +
-          'for(var i=0;i<rs.length;i++){if((rs[i].textContent||"").trim()==="是") return true;} return false;})()').catch(function () { return false; });
-        this.emit({ type: nowChecked ? 'meta' : 'warn', text: '发布设置：是否使用AI → 「是」' + (nowChecked ? '已选中' : '未选中！') });
+        const nowChecked = await checkedOf(aiLabel);
+        this.emit({ type: nowChecked ? 'meta' : 'warn', text: '发布设置：是否使用AI → 「' + aiLabel + '」' + (nowChecked ? '已选中' : '未选中！') });
         await sleep(800);
+      }
+      } else {
+        const curAi = await this.cdp.eval('(function(){var rs=document.querySelectorAll(".arco-radio-checked");' +
+          'for(var i=0;i<rs.length;i++){var t=(rs[i].textContent||"").trim(); if(t==="是"||t==="否") return t;} return "";})()').catch(function () { return ''; });
+        this.emit({ type: 'meta', text: '发布设置：是否使用AI 保持页面默认（' + (curAi || '未选') + '）' });
       }
       // DOM 兜底点击：仿真站/普通 HTML 页面用原生 click 最稳（真实站点仍以指针事件为主）
       const clickDom = async function (label) {

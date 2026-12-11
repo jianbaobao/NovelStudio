@@ -573,6 +573,7 @@ function fillSettings() {
   if ($('#pubStall')) $('#pubStall').value = Math.round((s.publish.stallTimeoutMs === undefined ? 180000 : s.publish.stallTimeoutMs) / 1000);
   if ($('#pubAutoResume')) $('#pubAutoResume').value = String(s.publish.autoResume !== false);
   if ($('#pubAutoContinue')) $('#pubAutoContinue').value = String(s.publish.autoContinue !== false);
+  if ($('#pubAiDeclare')) $('#pubAiDeclare').value = String(s.publish.aiDeclare || 'default');
   $('#dataDir').textContent = state.init ? state.init.dataDir : '—';
   $('#useRefs').checked = s.writing.useTrainingRefs !== false;
   updateEngineBadge();
@@ -625,6 +626,7 @@ async function saveSettings() {
       stallTimeoutMs: (Number($('#pubStall') ? $('#pubStall').value : 180) || 0) * 1000,
       autoResume: !$('#pubAutoResume') || $('#pubAutoResume').value === 'true',
       autoContinue: !$('#pubAutoContinue') || $('#pubAutoContinue').value === 'true',
+      aiDeclare: $('#pubAiDeclare') ? $('#pubAiDeclare').value : 'default',
     },
     writing: { useTrainingRefs: $('#useRefs').checked },
   };
