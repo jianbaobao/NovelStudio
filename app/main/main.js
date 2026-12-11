@@ -598,22 +598,27 @@ function registerIpc() {
       'var m=t.match(/第\\s*(\\d+)\\s*章/); if(!m) continue;' +
       'var st=(t.match(/(已发布|审核中|待发布|草稿|审核未通过|已下架)/)||[])[1]||""; if(st) o[m[1]]=st;} return o;})()').catch(function () { return {}; });
     const onPlatform = new Set();
+    const wordOf = {};
     for (const it of snap.items) {
       const no = Number(it.chapterNo) || 0;
-      if (no) onPlatform.add(no);
+      if (no) { onPlatform.add(no); wordOf[no] = Number(it.words) || 0; }
     }
+    // 平台上有这一章但字数是 0 → 正文根本没存进去，等同于没传
+    const emptyOnPlatform = function (no) { return onPlatform.has(no) && !wordOf[no]; };
     const changes = [];
     for (const c of (p.chapters || [])) {
       if (!c || !c.content) continue;
       const idx = Number(c.index) || 0;
-      const has = onPlatform.has(idx);
+      const has = onPlatform.has(idx) && !emptyOnPlatform(idx);
       const st = domStatus[String(idx)] || (has ? '待发布' : '');
       if (has && c.status !== 'published') {
         ctx.projects.upsertChapter(pid, { index: idx, status: 'published', platformStatus: st, publishedAt: c.publishedAt || Date.now(), publishMode: 'adopted' });
         changes.push({ index: idx, from: c.status, to: 'published', platformStatus: st });
       } else if (!has && c.status === 'published') {
-        ctx.projects.upsertChapter(pid, { index: idx, status: 'written', platformStatus: 'missing', error: '平台上没有这一章（已校准）' });
-        changes.push({ index: idx, from: 'published', to: 'written', platformStatus: 'missing' });
+        const why = onPlatform.has(idx) ? '平台上这一章是 0 字（正文没存进去）' : '平台上没有这一章（已校准）';
+        ctx.projects.upsertChapter(pid, { index: idx, status: 'written', platformStatus: onPlatform.has(idx) ? 'empty' : 'missing', error: why });
+        changes.push({ index: idx, from: 'published', to: 'written', platformStatus: onPlatform.has(idx) ? 'empty' : 'missing' });
+        if (onPlatform.has(idx)) changes[changes.length - 1].words = 0;
       } else if (has) {
         ctx.projects.upsertChapter(pid, { index: idx, platformStatus: st });
       }

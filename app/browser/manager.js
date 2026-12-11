@@ -106,12 +106,19 @@ class BrowserManager extends EventEmitter {
   active() { return this.activeId ? this.tabs.get(this.activeId) : null; }
 
   setBounds(rect) {
-    this.bounds = {
+    const next = {
       x: Math.round(rect.x || 0), y: Math.round(rect.y || 0),
       width: Math.max(0, Math.round(rect.width || 0)), height: Math.max(0, Math.round(rect.height || 0)),
     };
+    // 页面还没完成布局时渲染进程会报 0×0，如果照单全收，视图就被压成 0 像素
+    // —— 页面一片空白、坐标点击全落空、连正文都写不进去。这种「塌陷」直接忽略。
+    const collapsed = next.width < 80 || next.height < 80;
+    const hasGood = this.bounds && this.bounds.width >= 80 && this.bounds.height >= 80;
+    if (collapsed && hasGood && this.visible) return false;
+    this.bounds = next;
     const tab = this.active();
     if (tab) tab.view.setBounds(this.bounds);
+    return true;
   }
 
   setVisible(v) {

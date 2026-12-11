@@ -215,8 +215,10 @@ class Publisher {
             const bodyModeNow = (p && p.bodyMode) || 'paste';
             emit({ type: 'phase', phase: 'typing', text: (bodyModeNow === 'type' ? '开始逐字写入第 ' : '开始粘贴正文：第 ') + ch.index + ' 章（' + countWords(ch.content) + ' 字）' });
 
+            const modeNow = this._forceType ? 'type' : ((p && p.bodyMode) || 'paste');
+            if (this._forceType) emit({ type: 'warn', text: '上次粘贴的正文平台没保存，本章改用逐字打字' });
             const speedOpt = Object.assign(
-              { mode: (p && p.bodyMode) || 'paste' },
+              { mode: modeNow },
               (p && Number(p.speed) > 0) ? { speed: Number(p.speed) } : {}
             );
             const typed = await driver.typeContent(ch.content, speedOpt, {
@@ -262,7 +264,14 @@ class Publisher {
                 await sleep(2500);
               }
               if (!found) throw new Error('提交后后台没有这一章（平台没真正接收），已记为失败待重传');
-              emit({ type: 'meta', text: '后台已确认：第' + ch.index + '章在平台上（' + (found.words || 0) + ' 字）' });
+              const expectWords = countWords(ch.content || '');
+              const gotWords = Number(found.words) || 0;
+              if (expectWords >= 200 && gotWords <= 0) {
+                // 章建出来了但正文是 0 字：粘贴没进编辑器状态（番茄只存了标题）
+                this._forceType = true;
+                throw new Error('后台收到的这一章是 0 字（正文没保存），下次改用逐字打字重传');
+              }
+              emit({ type: 'meta', text: '后台已确认：第' + ch.index + '章在平台上（' + gotWords + ' 字）' });
             }
             return res;
           }).then((r2) => {
@@ -399,7 +408,14 @@ class Publisher {
                 await sleep(2500);
               }
               if (!found) throw new Error('提交后后台没有这一章（平台没真正接收），已记为失败待重传');
-              emit({ type: 'meta', text: '后台已确认：第' + ch.index + '章在平台上（' + (found.words || 0) + ' 字）' });
+              const expectWords = countWords(ch.content || '');
+              const gotWords = Number(found.words) || 0;
+              if (expectWords >= 200 && gotWords <= 0) {
+                // 章建出来了但正文是 0 字：粘贴没进编辑器状态（番茄只存了标题）
+                this._forceType = true;
+                throw new Error('后台收到的这一章是 0 字（正文没保存），下次改用逐字打字重传');
+              }
+              emit({ type: 'meta', text: '后台已确认：第' + ch.index + '章在平台上（' + gotWords + ' 字）' });
             }
             return res;
           }).then((r3) => {
@@ -418,6 +434,10 @@ class Publisher {
       }
     }
 
+    // 收工：撤掉模拟桌面视口，浏览器面板恢复成正常显示
+    if (typeof driver.releaseViewport === 'function') {
+      await driver.releaseViewport().catch(function () { return false; });
+    }
     // 全部发完就清掉续传记录；没发完就留着，下次启动接着传
     if (resumeStore && remainingIdx().length === 0) { try { resumeStore.clear(); } catch (e) {} }
     else if (resumeStore) saveResume();

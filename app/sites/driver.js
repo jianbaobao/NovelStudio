@@ -456,6 +456,9 @@ class SiteDriver {
    */
   async useDesktopViewport() {
     if (this._desktopViewport) return true;
+    // 面板本来就够宽就不用模拟了，免得页面被缩放得又小又糊
+    const vw = Number(await this.cdp.eval('(function(){return window.innerWidth||0})()').catch(function () { return 0; }) || 0);
+    if (vw >= 1000) { this._desktopViewport = true; return true; }
     try {
       await this.cdp.send('Emulation.setDeviceMetricsOverride', {
         width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
@@ -467,6 +470,16 @@ class SiteDriver {
       this.emit({ type: 'warn', text: '切桌面视口失败：' + e.message });
       return false;
     }
+  }
+
+  /** 手动作业结束：把模拟出来的桌面视口撤掉，页面恢复成按面板大小正常显示 */
+  async releaseViewport() {
+    if (!this._desktopViewport) return false;
+    this._desktopViewport = false;
+    try {
+      await this.cdp.send('Emulation.clearDeviceMetricsOverride', {});
+      return true;
+    } catch (e) { return false; }
   }
 
   /** 记住这本书「章节管理」的地址：后续每章直接跳回去，不再重走「作品列表 → 点卡片 → 读链接」 */
@@ -1446,14 +1459,35 @@ class SiteDriver {
     // 有些站点（仿真站/七猫部分模板）根本没有「章节序号」输入框，这不算错误
     if (!(await focusSerial())) { this.emit({ type: 'meta', text: '章节序号：页面没有该字段，跳过' }); return 'nofield'; }
     await sleep(150);
-    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
-    await sleep(70);
-    await this.cdp.key('Backspace', 'Backspace', 8);
-    await sleep(90);
-    await this.cdp.wc.insertText(n);
-    await sleep(250);
-    let now = String(await readVal());
+    // 番茄会预填「下一个内部序号」（可能是 22 这种跟章号完全无关的数）。
+    // 清不干净就会变成 2213 / 22，平台标题跟着变成第2213章、第22章 —— 真机出现过「传十几章变二十几章」。
+    const setSerial = async function (val) {
+      await this.cdp.eval('(function(v){' +
+        'var ns=document.querySelectorAll("input.serial-input, input[class*=serial-input]");' +
+        'var el=null;' +
+        'for(var i=0;i<ns.length;i++){var e=ns[i];' +
+        '  if(/请输入标题|标题/.test(String(e.getAttribute("placeholder")||""))) continue;' +
+        '  var r=e.getBoundingClientRect(); if(r.width<20||r.width>140) continue; el=e; break;}' +
+        'if(!el) return "noserial";' +
+        'el.scrollIntoView({block:"center",behavior:"instant"});' +
+        'el.focus();' +
+        'try{el.select();}catch(e){}' +
+        'try{document.execCommand("selectAll",false,null);document.execCommand("delete",false,null);}catch(e){}' +
+        'try{document.execCommand("insertText",false,v);}catch(e){}' +
+        'if(String(el.value||"")!==v){' +
+        '  var d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,"value");' +
+        '  if(d&&d.set){d.set.call(el,v);}else{el.value=v;}' +
+        '  el.dispatchEvent(new Event("input",{bubbles:true}));' +
+        '  el.dispatchEvent(new Event("change",{bubbles:true}));' +
+        '}' +
+        'return String(el.value||"");})(' + JSON.stringify(val) + ')').catch(function () { return ''; });
+    }.bind(this);
+    let now = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      now = String(await setSerial(n));
+      if (now === n) break;
+      await sleep(350);
+    }
     if (now.indexOf(n) < 0) {
       await this.cdp.eval('(function(v){' +
         'var ns=document.querySelectorAll("input.serial-input, input[class*=serial-input]");' +
@@ -1465,8 +1499,9 @@ class SiteDriver {
       await sleep(300);
       now = String(await readVal());
     }
-    const ok = now.indexOf(n) >= 0;
-    this.emit({ type: ok ? 'meta' : 'warn', text: '章节序号：' + (now || '（空）') });
+    // 必须完全相等：「2213」里也含「13」，用 indexOf 会把错的当对的（真机踩过）
+    const ok = String(now).trim() === n;
+    this.emit({ type: ok ? 'meta' : 'warn', text: '章节序号：' + (now || '（空）') + (ok ? '' : '（应为 ' + n + '，没写进去就中止本章）') });
     // 返回三态：'ok' 写对了 / 'mismatch' 有字段但没写进去 / 'nofield' 没有该字段
     return ok ? 'ok' : 'mismatch';
   }

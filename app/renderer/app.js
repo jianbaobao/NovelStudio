@@ -65,6 +65,10 @@ function applyLayout() {
   ws.classList.toggle('browser-open', open);
   $('#bpEmpty').style.display = state.browser.tabs.length ? 'none' : 'flex';
   scheduleBounds();
+  // 布局动画结束后再量一次：刚打开时量到的高度常常是 0，不补一次视图会保持 0×0
+  setTimeout(scheduleBounds, 120);
+  setTimeout(scheduleBounds, 420);
+  setTimeout(scheduleBounds, 900);
 }
 
 function setBrowserOpen(open) {
