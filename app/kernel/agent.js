@@ -40,6 +40,9 @@ function createAgent(kernel, ai, logger) {
   async function chat({ messages, onEvent, signal } = {}) {
     inFlight = true;
     try {
+      if (typeof kernel.isAiEnabled === 'function' && !kernel.isAiEnabled()) {
+        return { text: 'AI 已全局关闭。请到「AI 助手 → 控制中心」打开全局开关后重试。', steps: [], usage: {} };
+      }
       const sig = bindSignal(signal);
       const res = await ai.chatTools(messages || [], [], { onToken: undefined, onEvent, signal: sig });
       return { text: res.text || '', steps: [], usage: res.usage || {} };
@@ -57,6 +60,9 @@ function createAgent(kernel, ai, logger) {
     let usage = {};
     let lastText = '';
     try {
+      if (typeof kernel.isAiEnabled === 'function' && !kernel.isAiEnabled()) {
+        return { text: 'AI 已全局关闭。请到「AI 助手 → 控制中心」打开全局开关后重试。', steps: [], usage: {} };
+      }
       for (let i = 0; i < maxSteps; i++) {
         if (signal && signal.aborted) break;
         const sig = bindSignal(signal);

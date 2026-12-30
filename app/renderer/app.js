@@ -2206,9 +2206,11 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
   const capsBox = document.getElementById('agentCaps');
   const traceBox = document.getElementById('agentTrace');
   const apprBox = document.getElementById('agentApprovals');
+  const globalSwitch = document.getElementById('agentGlobalSwitch');
+  const policyBox = document.getElementById('agentPolicy');
   if (!rail || !view || !msgs) return;
 
-  let state = { caps: [], pendingApprovals: [] };
+  let state = { caps: [], pendingApprovals: [], policy: null };
 
   function addMsg(role, text) {
     var div = document.createElement('div');
@@ -2230,7 +2232,7 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
   async function loadCaps() {
     try {
       var r = await invoke('kernel:list', {});
-      state.caps = (r && r.data) || [];
+      state.caps = r || [];
       var novel = state.caps.filter(function (c) { return c.group === '小说'; });
       capsBox.innerHTML = novel.map(function (c) {
         return '<div class="cap"><span class="cap-id">' + escapeHtml(c.id) + '</span>' +
@@ -2245,7 +2247,7 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
   async function refreshApprovals() {
     try {
       var r = await invoke('kernel:approvals', {});
-      state.pendingApprovals = (r && r.data) || [];
+      state.pendingApprovals = r || [];
       apprBox.innerHTML = state.pendingApprovals.map(function (a) {
         return '<div class="item"><div>' + escapeHtml(a.capId) + '</div>' +
           '<button class="btn ghost" onclick="window.__agentApprove(' + a.id + ', true)">批准</button>' +
@@ -2253,6 +2255,35 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
       }).join('') || '暂无审批';
     } catch (e) {
       apprBox.innerHTML = '<div style="color:var(--muted);font-size:11px">审批加载失败</div>';
+    }
+  }
+
+  function renderPolicy(p) {
+    if (!p) return;
+    state.policy = p;
+    if (globalSwitch) globalSwitch.checked = !!p.globalEnabled;
+    if (!policyBox) return;
+    var rows = (p.caps || []).map(function (c) {
+      var off = c.enabled === false;
+      var dangBtn = c.danger === 'approve'
+        ? '<button class="agent-policy-danger approve" data-id="' + escapeHtml(c.id) + '" data-d="safe" title="点击切换为直接执行（不弹审批）">审批</button>'
+        : '<button class="agent-policy-danger safe" data-id="' + escapeHtml(c.id) + '" data-d="approve" title="点击切换为需要用户审批">直接</button>';
+      return '<div class="agent-policy-row' + (off ? ' off' : '') + '">' +
+        '<span class="agent-policy-id">' + escapeHtml(c.id) + '</span>' +
+        '<span class="agent-policy-title">' + escapeHtml(c.title || '') + '</span>' +
+        dangBtn +
+        '<label class="switch" title="启用/禁用此能力"><input type="checkbox" data-id="' + escapeHtml(c.id) + '"' + (off ? '' : ' checked') + '><span class="slider"></span></label>' +
+        '</div>';
+    }).join('');
+    policyBox.innerHTML = rows || '<div style="color:var(--muted);font-size:11px">暂无能力</div>';
+  }
+
+  async function loadPolicy() {
+    try {
+      var r = await invoke('kernel:policy', {});
+      renderPolicy(r);
+    } catch (e) {
+      if (policyBox) policyBox.innerHTML = '<div style="color:#f47174;padding:6px;font-size:11px">控制中心加载失败：' + escapeHtml(e.message) + '</div>';
     }
   }
 
@@ -2268,7 +2299,7 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
 
     try {
       var r = await invoke('agent:run', { task: q });
-      var text = (r && r.data && r.data.text) || '(无返回)';
+      var text = (r && r.text) || '(无返回)';
       lastMsg.textContent = text;
     } catch (e) {
       lastMsg.textContent = '调用失败：' + escapeHtml(e.message);
@@ -2282,6 +2313,7 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
     switchView('agent');
     loadCaps();
     refreshApprovals();
+    loadPolicy();
   };
 
   btnSend.onclick = runAgent;
@@ -2317,10 +2349,48 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
     }
   };
 
+  // —— 控制中心事件 ——
+  if (globalSwitch) {
+    globalSwitch.onchange = async function () {
+      var want = globalSwitch.checked;
+      try {
+        await invoke('kernel:setAiEnabled', { enabled: want });
+        toast(want ? '已开启全局 AI' : '已关闭全局 AI', 'ok');
+        loadPolicy();
+      } catch (e) {
+        toast('切换失败：' + e.message, 'err');
+        globalSwitch.checked = !want;
+      }
+    };
+  }
+  if (policyBox) {
+    policyBox.onclick = async function (ev) {
+      var t = ev.target;
+      var id = t && t.getAttribute ? t.getAttribute('data-id') : null;
+      if (!id) return;
+      try {
+        if (t.classList.contains('agent-policy-danger')) {
+          var wantD = t.getAttribute('data-d');
+          await invoke('kernel:setDanger', { id: id, danger: wantD });
+          toast('已设为' + (wantD === 'approve' ? '审批' : '直接执行'), 'ok');
+          loadPolicy();
+        } else if (t.tagName === 'INPUT') {
+          var want = t.checked;
+          await invoke('kernel:setEnabled', { id: id, enabled: want });
+          toast(want ? '已启用' : '已禁用', 'ok');
+          loadPolicy();
+        }
+      } catch (e) {
+        toast('设置失败：' + e.message, 'err');
+        loadPolicy();
+      }
+    };
+  }
+
   var origSwitchView = window.switchView;
   window.switchView = function (name) {
     if (origSwitchView) origSwitchView(name);
-    if (name === 'agent') { loadCaps(); refreshApprovals(); }
+    if (name === 'agent') { loadCaps(); refreshApprovals(); loadPolicy(); }
   };
 
   setInterval(refreshApprovals, 5000);

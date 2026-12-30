@@ -119,6 +119,91 @@ async function main() {
   agent.cancel();
   assert.strictEqual(agent.pending(), false);
 
+  // ============ AI 全局控制中心 ============
+  function makeSettings(initial) {
+    const data = JSON.parse(JSON.stringify(initial || {}));
+    return {
+      data: data,
+      get: function (key, fallback) {
+        if (key === undefined || key === '') return data;
+        const parts = String(key).split('.');
+        let cur = data;
+        for (const p of parts) { if (cur == null) return fallback; cur = cur[p]; }
+        return cur === undefined ? fallback : cur;
+      },
+      patch: function (patch) {
+        if (patch && patch.ai) {
+          data.ai = Object.assign({}, data.ai || {}, patch.ai);
+          if (patch.ai.caps) data.ai.caps = Object.assign({}, patch.ai.caps);
+        }
+        return data;
+      },
+    };
+  }
+
+  const k3 = new Kernel({ settings: makeSettings({ ai: { globalEnabled: true } }), logger: log, version: '1.0.0' });
+  let k3Ran = false;
+  k3.register({
+    id: 'proj:create',
+    group: 'project',
+    title: '创建项目',
+    desc: '新建项目',
+    danger: 'safe',
+    run: async function (ctx, args, h) { k3Ran = true; return { ok: true, name: args.name }; },
+  });
+
+  // 默认全局开启 + 能力启用
+  assert.strictEqual(k3.isAiEnabled(), true);
+  let pol = k3.policy();
+  assert.strictEqual(pol.globalEnabled, true);
+  assert.strictEqual(pol.caps.length, 1);
+  assert.strictEqual(pol.caps[0].enabled, true);
+  assert.strictEqual(pol.caps[0].danger, 'safe');
+
+  // 禁用单个能力 → call 抛错；重新启用 → 成功
+  k3.setEnabled('proj:create', false);
+  assert.strictEqual(k3.get('proj:create').enabled, false);
+  let capRejected = false;
+  try { await k3.call('proj:create', { name: 'a' }); } catch (e) { capRejected = /能力已禁用/.test(e.message); }
+  assert.strictEqual(capRejected, true);
+  k3.setEnabled('proj:create', true);
+  await k3.call('proj:create', { name: 'b' });
+  assert.strictEqual(k3Ran, true);
+
+  // 全局关闭 → call 抛错；agent.run 返回友好提示
+  k3.setAiEnabled(false);
+  assert.strictEqual(k3.isAiEnabled(), false);
+  assert.strictEqual(k3.settings.data.ai.globalEnabled, false); // 已持久化
+  let globalRejected = false;
+  try { await k3.call('proj:create', { name: 'c' }); } catch (e) { globalRejected = /AI 已全局关闭/.test(e.message); }
+  assert.strictEqual(globalRejected, true);
+  const agent3 = createAgent(k3, fakeAi, log);
+  const res3 = await agent3.run({ task: 'x' });
+  assert.strictEqual(res3.text, 'AI 已全局关闭。请到「AI 助手 → 控制中心」打开全局开关后重试。');
+  assert.strictEqual(res3.steps.length, 0);
+  assert.strictEqual(agent3.pending(), false);
+  k3.setAiEnabled(true);
+  assert.strictEqual(k3.settings.data.ai.globalEnabled, true);
+
+  // 审批策略切换：safe → approve 后 call 需审批
+  k3.setDanger('proj:create', 'approve');
+  assert.strictEqual(k3.get('proj:create').danger, 'approve');
+  assert.strictEqual(k3.settings.data.ai.caps['proj:create'].danger, 'approve');
+  const pApprove = k3.call('proj:create', { name: 'd' });
+  await new Promise(function (r) { setTimeout(r, 30); });
+  assert.ok(k3.approvals.some(function (a) { return a.capId === 'proj:create' && a.status === 'pending'; }));
+  const pend = k3.approvals.find(function (a) { return a.capId === 'proj:create' && a.status === 'pending'; });
+  k3.resolveApproval(pend.id, true);
+  await pApprove;
+
+  // policy 事件在变更时触发
+  let policySeen = null;
+  k3.on('kernel:policy', function (p) { policySeen = p; });
+  k3.setEnabled('proj:create', false);
+  assert.ok(policySeen && policySeen.caps[0].enabled === false);
+
+  k3.dispose();
+
   console.log('smoke-kernel: all assertions passed');
   console.log('agent.run:', JSON.stringify({ text: res.text, steps: res.steps.length }));
 }

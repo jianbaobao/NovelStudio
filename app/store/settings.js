@@ -17,6 +17,10 @@ const DEFAULTS = {
     // 多服务商：每个条目 = 一个可切换的 API 端点。
     // 留空时由 _migrateProviders() 依据顶层字段自动生成一条。
     providers: [],
+    // —— AI 全局控制中心 ——
+    globalEnabled: true, // 全局 AI 主开关：false 时所有内核能力拒绝执行
+    // 能力级策略：{ [capId]: { enabled: bool, danger: 'safe'|'approve' } }
+    caps: {},
   },
   writing: {
     chaptersPerRun: 3,

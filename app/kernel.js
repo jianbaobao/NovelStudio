@@ -17,6 +17,8 @@ class Kernel {
     this._listeners = new Map();
     this._approvalWaiters = new Map();
     this.disposed = false;
+    // AI 全局控制中心：全局主开关 + 能力级启停/审批策略（持久化到 settings.ai）
+    this._globalEnabled = this._readGlobalEnabled();
   }
 
   /** 注册能力；重复 id 抛错 */
@@ -39,8 +41,15 @@ class Kernel {
       params: cap.params && typeof cap.params === 'object' ? cap.params : { type: 'object', properties: {}, additionalProperties: true },
       danger: cap.danger === 'approve' ? 'approve' : 'safe',
       tags: Array.isArray(cap.tags) ? cap.tags.slice() : [],
+      enabled: true,
       run: cap.run,
     };
+    // 应用控制中心持久化策略（若有）
+    const pol = this._readCapPolicy(cap.id);
+    if (pol) {
+      if (typeof pol.enabled === 'boolean') c.enabled = pol.enabled;
+      if (pol.danger === 'approve' || pol.danger === 'safe') c.danger = pol.danger;
+    }
     this._caps.set(cap.id, c);
     return c;
   }
@@ -57,6 +66,7 @@ class Kernel {
         desc: cap.desc,
         params: cap.params,
         danger: cap.danger,
+        enabled: cap.enabled !== false,
         tags: cap.tags,
       });
     }
@@ -78,8 +88,10 @@ class Kernel {
    */
   async call(id, args, opts = {}) {
     this._ensureNotDisposed();
+    if (!this._globalEnabled) throw new Error('AI 已全局关闭，请在控制中心开启');
     const cap = this._caps.get(id);
     if (!cap) throw new Error('未知能力：' + id);
+    if (cap.enabled === false) throw new Error('能力已禁用：' + id);
     if (opts.signal && opts.signal.aborted) throw new Error('已取消');
 
     if (cap.danger === 'approve') {
@@ -153,6 +165,89 @@ class Kernel {
       try { fn(payload); } catch (e) {
         if (this.logger) this.logger.warn('kernel:emit', String(e && e.message ? e.message : e));
       }
+    }
+  }
+
+  // ============ AI 全局控制中心 ============
+
+  /** 全局 AI 是否开启 */
+  isAiEnabled() {
+    return this._globalEnabled !== false;
+  }
+
+  /** 设置全局 AI 主开关并持久化；返回新值 */
+  setAiEnabled(enabled) {
+    this._globalEnabled = !!enabled;
+    this._saveGlobalEnabled(this._globalEnabled);
+    this.emit('kernel:policy', this.policy());
+    return this._globalEnabled;
+  }
+
+  /** 设置单个能力启停并持久化 */
+  setEnabled(id, enabled) {
+    const cap = this._caps.get(id);
+    if (!cap) throw new Error('未知能力：' + id);
+    cap.enabled = !!enabled;
+    this._saveCapPolicy(id, { enabled: cap.enabled, danger: cap.danger });
+    this.emit('kernel:policy', this.policy());
+    return cap.enabled;
+  }
+
+  /** 设置单个能力审批策略（'safe' | 'approve'）并持久化 */
+  setDanger(id, danger) {
+    const cap = this._caps.get(id);
+    if (!cap) throw new Error('未知能力：' + id);
+    const d = danger === 'approve' ? 'approve' : 'safe';
+    cap.danger = d;
+    this._saveCapPolicy(id, { enabled: cap.enabled !== false, danger: d });
+    this.emit('kernel:policy', this.policy());
+    return d;
+  }
+
+  /** 控制中心视图：全局开关 + 全部能力的启停/审批策略 */
+  policy() {
+    const caps = [];
+    for (const cap of this._caps.values()) {
+      caps.push({
+        id: cap.id,
+        group: cap.group,
+        title: cap.title,
+        desc: cap.desc,
+        enabled: cap.enabled !== false,
+        danger: cap.danger,
+      });
+    }
+    return { globalEnabled: this._globalEnabled !== false, caps: caps };
+  }
+
+  _readGlobalEnabled() {
+    try {
+      const v = this.settings ? this.settings.get('ai.globalEnabled', true) : true;
+      return v !== false;
+    } catch (e) { return true; }
+  }
+
+  _readCapPolicy(id) {
+    try {
+      const p = this.settings ? this.settings.get('ai.caps.' + id, null) : null;
+      return (p && typeof p === 'object') ? p : null;
+    } catch (e) { return null; }
+  }
+
+  _saveGlobalEnabled(v) {
+    try { if (this.settings) this.settings.patch({ ai: { globalEnabled: !!v } }); } catch (e) {
+      if (this.logger) this.logger.warn('kernel', 'save globalEnabled: ' + e.message);
+    }
+  }
+
+  _saveCapPolicy(id, pol) {
+    try {
+      if (!this.settings) return;
+      const all = this.settings.get('ai.caps', {}) || {};
+      all[id] = pol;
+      this.settings.patch({ ai: { caps: all } });
+    } catch (e) {
+      if (this.logger) this.logger.warn('kernel', 'save cap policy: ' + e.message);
     }
   }
 

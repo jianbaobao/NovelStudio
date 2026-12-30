@@ -977,13 +977,26 @@ function registerIpc() {
   handle('app:openDataDir', () => { shell.openPath(ctx.dir); return tinytrue; });
   handle('app:quit', () => { isQuitting = true; setTimeout(() => app.quit(), 400); return true; });
 
+  // —— 内置 agent：对话 / 工具调用循环 ——
+  if (ctx && ctx.agent) {
+    handle('agent:run', (p) => ctx.agent.run({ task: p && p.task, maxSteps: (p && p.maxSteps) || 12 }));
+    handle('agent:chat', (p) => ctx.agent.chat({ messages: (p && p.messages) || [] }));
+    handle('agent:cancel', () => { ctx.agent.cancel(); return true; });
+  }
+
   // —— 自动把内核能力暴露为 IPC 通道 kernel:list / kernel:approvals / kernel:resolveApproval / kernel:call:<id> ——
+  // —— 控制中心：kernel:policy / kernel:setAiEnabled / kernel:setEnabled / kernel:setDanger ——
   (function exposeKernelChannels() {
     if (!ctx || !ctx.kernel) return;
     const k = ctx.kernel;
     handle('kernel:list', () => k.list());
     handle('kernel:approvals', () => k.approvals);
     handle('kernel:resolveApproval', (p) => k.resolveApproval(p && p.id, p && p.approved, p && p.note));
+    // AI 全局控制中心
+    handle('kernel:policy', () => k.policy());
+    handle('kernel:setAiEnabled', (p) => k.setAiEnabled(p && p.enabled));
+    handle('kernel:setEnabled', (p) => k.setEnabled(p && p.id, p && p.enabled));
+    handle('kernel:setDanger', (p) => k.setDanger(p && p.id, p && p.danger));
     k.list().forEach(function (cap) {
       const ch = 'kernel:call:' + (cap.id || '').replace(/:/g, '_');
       handle(ch, async (args) => {

@@ -285,6 +285,19 @@
             <button class="btn primary" id="agentCopyLog">复制日志</button>
           </div>
         </div>
+        <div class="view-scroll agent-control-scroll">
+          <div class="card agent-control">
+            <div class="card-head"><h2>控制中心</h2><span class="hint">全局 AI 主开关 + 能力启停 / 审批策略</span></div>
+            <div class="agent-ctrl-global">
+              <div class="agent-ctrl-info">
+                <div class="agent-ctrl-title">全局 AI 主开关</div>
+                <div class="agent-ctrl-sub">关闭后所有内核能力与 AI 助手对话将拒绝执行</div>
+              </div>
+              <label class="switch" title="全局 AI 主开关"><input type="checkbox" id="agentGlobalSwitch"><span class="slider"></span></label>
+            </div>
+            <div class="agent-policy" id="agentPolicy">加载中…</div>
+          </div>
+        </div>
         <div class="agent-wrap">
           <div class="agent-chat">
             <div class="agent-messages" id="agentMessages">
