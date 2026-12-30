@@ -120,6 +120,7 @@ const DEFAULTS = {
     lastView: 'studio',
     onboarded: false,
     windowBounds: null,
+    browserPaneWidth: 0, // 内置浏览器面板宽度（px），0 = 用默认比例（约工作区 55%，不小于 560）
     // 后台运行：点 × 只隐藏到托盘，任务继续跑（托盘菜单/Ctrl+Q 才真正退出）
     background: true,
     minimizeToTray: true,

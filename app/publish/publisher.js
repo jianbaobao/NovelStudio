@@ -274,8 +274,21 @@ class Publisher {
                 await sleep(2500);
               }
               if (!found) throw new Error('提交后后台没有这一章（平台没真正接收），已记为失败待重传');
-              const expectWords = countWords(ch.content || '');
-              const gotWords = Number(found.words) || 0;
+              let expectWords = countWords(ch.content || '');
+              let gotWords = Number(found.words) || 0;
+              // 番茄的字数统计有延迟：刚提交时后台返回 0，过十几秒才补上。
+              // 这里必须等它落定，否则会被误判成「0 字没保存」而反复重传（真机踩过）。
+              if (expectWords >= 200 && gotWords <= 0) {
+                for (let w2 = 0; w2 < 12; w2++) {
+                  await sleep(10000);
+                  const snap2 = await driver.platformChapters().catch(function () { return null; });
+                  const hit = snap2 && Array.isArray(snap2.items) ? snap2.items.filter(function (it) {
+                    if (Number(it.chapterNo) === Number(ch.index)) return true;
+                    return head && String(it.title || '').indexOf(head) >= 0;
+                  })[0] : null;
+                  if (hit) { found = hit; gotWords = Number(hit.words) || 0; if (gotWords > 0) break; }
+                }
+              }
               if (expectWords >= 200 && gotWords <= 0) {
                 // 章建出来了但正文是 0 字：粘贴没进编辑器状态（番茄只存了标题）
                 this._forceType = true;
@@ -423,8 +436,21 @@ class Publisher {
                 await sleep(2500);
               }
               if (!found) throw new Error('提交后后台没有这一章（平台没真正接收），已记为失败待重传');
-              const expectWords = countWords(ch.content || '');
-              const gotWords = Number(found.words) || 0;
+              let expectWords = countWords(ch.content || '');
+              let gotWords = Number(found.words) || 0;
+              // 番茄的字数统计有延迟：刚提交时后台返回 0，过十几秒才补上。
+              // 这里必须等它落定，否则会被误判成「0 字没保存」而反复重传（真机踩过）。
+              if (expectWords >= 200 && gotWords <= 0) {
+                for (let w2 = 0; w2 < 12; w2++) {
+                  await sleep(10000);
+                  const snap2 = await driver.platformChapters().catch(function () { return null; });
+                  const hit = snap2 && Array.isArray(snap2.items) ? snap2.items.filter(function (it) {
+                    if (Number(it.chapterNo) === Number(ch.index)) return true;
+                    return head && String(it.title || '').indexOf(head) >= 0;
+                  })[0] : null;
+                  if (hit) { found = hit; gotWords = Number(hit.words) || 0; if (gotWords > 0) break; }
+                }
+              }
               if (expectWords >= 200 && gotWords <= 0) {
                 // 章建出来了但正文是 0 字：粘贴没进编辑器状态（番茄只存了标题）
                 this._forceType = true;

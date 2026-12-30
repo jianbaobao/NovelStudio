@@ -41,28 +41,162 @@ async function invoke(channel, payload) {
 
 /* ---------------- 布局自适应 ---------------- */
 let boundsRaf = 0;
+let lastBoundsKey = '';
+let lastVisible = null;
+const BP_MIN_W = 560;      // 面板自身最小宽度，太窄了页面按钮会挤成一条
+const BP_MIN_MAIN = 380;   // 左侧正文至少留这么宽，别让面板把内容挤没
+const BP_STACK_W = 900;    // 窗口窄于此值：面板改成「叠在上面」全屏覆盖（规则在 styles.css）
+let bpWidth = 0;           // 用户拖出来的宽度（px），0 = 还没定，用默认比例
+
+/** 窗口太窄时改用浮层，宽度交给 CSS */
+function bpStacked() { return window.innerWidth < BP_STACK_W; }
+
+/** 把面板宽度夹在「够宽」和「左边留得住」之间 */
+function bpClamp(w) {
+  const ws = $('#workspace');
+  const total = (ws && ws.clientWidth) || window.innerWidth || 0;
+  const max = Math.max(280, total - BP_MIN_MAIN);
+  const min = Math.min(BP_MIN_W, max);
+  return Math.round(Math.min(max, Math.max(min, Number(w) || 0)));
+}
+
+/**
+ * 默认宽度：工作区的 55%，且不小于 560px。
+ * 如果 55% 已经接近 1000，就顺势撑到 1024 —— 页面视口（innerWidth）能过 1000，
+ * driver.useDesktopViewport 里的 1280 模拟就不会再触发，页面按真实尺寸清晰显示。
+ */
+function bpDefault() {
+  const ws = $('#workspace');
+  const total = (ws && ws.clientWidth) || window.innerWidth || 0;
+  const pct = Math.round(total * 0.55);
+  const max = Math.max(280, total - BP_MIN_MAIN);
+  const want = (pct >= 960 && max >= 1024) ? Math.max(pct, 1024) : pct;
+  return bpClamp(want);
+}
+
+/** 写进 CSS 变量 --bpw：分栏列宽、分隔条位置都用它 */
+function setPaneWidth(px) {
+  const ws = $('#workspace');
+  if (!ws) return 0;
+  const w = bpClamp(px || bpDefault());
+  ws.style.setProperty('--bpw', w + 'px');
+  return w;
+}
+
+/** 窗口 / 侧栏尺寸变了就重新夹一次；记住的值只有用户拖动才改 */
+function syncPaneWidth() {
+  if (bpStacked()) return;
+  setPaneWidth(bpWidth || bpDefault());
+}
+
+/** 记住面板宽度，重启后恢复 */
+function rememberPaneWidth() {
+  const pane = $('#browserPane');
+  const w = bpWidth || bpClamp(pane ? pane.getBoundingClientRect().width : 0);
+  if (!state.settings) return;
+  state.settings.ui = state.settings.ui || {};
+  state.settings.ui.browserPaneWidth = w;
+  invoke('settings:set', { ui: { browserPaneWidth: w } }).catch(function () {});
+}
+
+function pushBrowserVisible(v) {
+  if (lastVisible === v) return;
+  lastVisible = v;
+  window.api.invoke('browser:visible', v);
+}
+
 function syncBrowserBounds() {
   const pane = $('#browserPane');
   const host = $('#browserHost');
-  const open = pane && pane.offsetParent !== null;
+  const open = !!pane && pane.offsetParent !== null;
   if (!open) {
+    // 先隐藏再清零：反过来的话主进程会把这一下 0×0 当成一次有效布局
+    pushBrowserVisible(false);
+    lastBoundsKey = '';
     window.api.invoke('browser:bounds', { x: 0, y: 0, width: 0, height: 0 });
-    window.api.invoke('browser:visible', false);
-    return;
+    return null;
   }
+  // 量的是「真正给 WebContentsView 用的那块」：宿主区域，取整并夹进可视区
+  // —— 亚像素和越界都会在窗口边上留黑边，点击坐标也会跟着偏。
   const r = host.getBoundingClientRect();
-  window.api.invoke('browser:bounds', { x: r.left, y: r.top, width: r.width, height: r.height });
-  window.api.invoke('browser:visible', true);
+  const x = Math.max(0, Math.round(r.left));
+  const y = Math.max(0, Math.round(r.top));
+  const width = Math.max(0, Math.min(Math.round(r.width), window.innerWidth - x));
+  const height = Math.max(0, Math.min(Math.round(r.height), window.innerHeight - y));
+  // 布局还没算完时会量到 0×0：这一帧不推，留给下一帧 / 补量，
+  // 免得把一个「塌陷」的尺寸当成有效值发下去（主进程另有兜底）。
+  if (width < 80 || height < 80) return null;
+  const key = x + ',' + y + ',' + width + ',' + height;
+  if (key !== lastBoundsKey) {
+    lastBoundsKey = key;
+    window.api.invoke('browser:bounds', { x: x, y: y, width: width, height: height });
+  }
+  pushBrowserVisible(true);
+  return { x: x, y: y, width: width, height: height };
 }
 function scheduleBounds() {
   if (boundsRaf) return;
   boundsRaf = requestAnimationFrame(() => { boundsRaf = 0; syncBrowserBounds(); });
 }
 
+/** 窗口尺寸 / 侧栏折叠 / 拖动分栏：重算面板宽度并重推 bounds */
+function onLayoutChange() {
+  syncPaneWidth();
+  scheduleBounds();
+}
+
+/** 拖动分隔条改面板宽度：左右都留够，松手记住宽度 */
+function bindBrowserSplitter() {
+  const sp = $('#bpSplitter');
+  const pane = $('#browserPane');
+  if (!sp || !pane) return;
+  let drag = null;
+  function onMove(e) {
+    if (!drag) return;
+    bpWidth = bpClamp(drag.w - (e.clientX - drag.x)); // 往左拖 = 面板变宽
+    setPaneWidth(bpWidth);
+    scheduleBounds();
+  }
+  function onUp(e) {
+    if (!drag) return;
+    drag = null;
+    document.body.classList.remove('bp-dragging');
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    try { sp.releasePointerCapture(e.pointerId); } catch (err) {}
+    rememberPaneWidth();
+  }
+  sp.addEventListener('pointerdown', function (e) {
+    if (!document.body.classList.contains('browser-open') || bpStacked()) return;
+    drag = { x: e.clientX, w: pane.getBoundingClientRect().width };
+    document.body.classList.add('bp-dragging');
+    // 指针捕获：拖到内嵌视图上方时事件也不会断
+    try { sp.setPointerCapture(e.pointerId); } catch (err) {}
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    e.preventDefault();
+  });
+  // 双击分隔条 = 恢复默认比例（记住的是 0，窗口再变大时继续按比例走）
+  sp.addEventListener('dblclick', function () {
+    if (bpStacked()) return;
+    bpWidth = 0;
+    setPaneWidth(bpDefault());
+    scheduleBounds();
+    if (state.settings) {
+      state.settings.ui = state.settings.ui || {};
+      state.settings.ui.browserPaneWidth = 0;
+    }
+    invoke('settings:set', { ui: { browserPaneWidth: 0 } }).catch(function () {});
+  });
+}
+
 function applyLayout() {
   const ws = $('#workspace');
   const open = document.body.classList.contains('browser-open');
   ws.classList.toggle('browser-open', open);
+  syncPaneWidth(); // 展开 / 收起面板会改变工作区可用宽度，顺手夹一次
   $('#bpEmpty').style.display = state.browser.tabs.length ? 'none' : 'flex';
   scheduleBounds();
   // 布局动画结束后再量一次：刚打开时量到的高度常常是 0，不补一次视图会保持 0×0
@@ -73,6 +207,8 @@ function applyLayout() {
 
 function setBrowserOpen(open) {
   document.body.classList.toggle('browser-open', !!open);
+  // 强制这次开关都真的推一次 visible：选择器录制等旁路会直接改主进程的可见状态
+  lastVisible = null;
   applyLayout();
 }
 
@@ -663,6 +799,10 @@ function renderTabs() {
 function onBrowserState(s) {
   state.browser = s;
   renderTabs();
+  // 新建 / 切换标签页时主进程会重新套一次 bounds，这里强制下一帧再推一遍，
+  // 免得新标签页停在「上次的旧尺寸」甚至 0×0（syncBrowserBounds 有去重）。
+  lastBoundsKey = '';
+  scheduleBounds();
 }
 
 async function openSite(site, path) {
@@ -1634,9 +1774,11 @@ function bind() {
   $('#btnSaveSettings').onclick = saveSettings;
   $('#btnReindex').onclick = async () => { await invoke('db:reindex'); toast('索引已重建', 'ok'); renderDbStats(); };
 
-  window.addEventListener('resize', scheduleBounds);
+  bindBrowserSplitter();
+  // 窗口拉伸、侧栏折叠、拖动面板宽度都会改变宿主区域，统一在这里重算
+  window.addEventListener('resize', onLayoutChange);
   new ResizeObserver(scheduleBounds).observe($('#browserHost'));
-  new ResizeObserver(scheduleBounds).observe($('#workspace'));
+  new ResizeObserver(onLayoutChange).observe($('#workspace'));
 }
 
 /* ---------------- 启动 ---------------- */
@@ -1644,6 +1786,8 @@ async function boot() {
   state.init = await invoke('app:init');
   state.settings = state.init.settings;
   state.projects = state.init.projects;
+  // 恢复上次拖出来的面板宽度（没有就用默认比例）
+  bpWidth = Math.max(0, Math.round(Number((state.settings.ui && state.settings.ui.browserPaneWidth) || 0)));
   $('#sbVersion').textContent = 'v' + state.init.version;
   await loadPresets();
   fillSettings();
@@ -1710,6 +1854,27 @@ window.__ns = {
   renderSitePanel: renderSitePanel,
   switchView: switchView,
   state: state,
+  // 适配自检：把「面板实际占多大 / 推给主进程的 bounds 是多少」一次说清楚
+  browserLayout: function () {
+    const pane = $('#browserPane');
+    const host = $('#browserHost');
+    const ws = $('#workspace');
+    const pr = pane ? pane.getBoundingClientRect() : null;
+    const hr = host ? host.getBoundingClientRect() : null;
+    const box = function (r) {
+      return r ? { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } : null;
+    };
+    return {
+      open: !!pane && pane.offsetParent !== null,
+      stacked: bpStacked(),
+      paneWidth: pr ? Math.round(pr.width) : 0,
+      workspaceWidth: ws ? ws.clientWidth : 0,
+      paneRect: box(pr),
+      hostRect: box(hr),
+      sentBounds: lastBoundsKey,
+      viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
+    };
+  },
 };
 
 boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20px">启动失败：' + e.message + '</pre>'; });

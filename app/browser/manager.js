@@ -106,10 +106,23 @@ class BrowserManager extends EventEmitter {
   active() { return this.activeId ? this.tabs.get(this.activeId) : null; }
 
   setBounds(rect) {
-    const next = {
-      x: Math.round(rect.x || 0), y: Math.round(rect.y || 0),
-      width: Math.max(0, Math.round(rect.width || 0)), height: Math.max(0, Math.round(rect.height || 0)),
-    };
+    rect = rect || {};
+    let x = Math.max(0, Math.round(Number(rect.x) || 0));
+    let y = Math.max(0, Math.round(Number(rect.y) || 0));
+    let width = Math.max(0, Math.round(Number(rect.width) || 0));
+    let height = Math.max(0, Math.round(Number(rect.height) || 0));
+    // 夹进窗口内容区：越界的 view 会在窗口外留一块黑边，鼠标也点不到。
+    // 渲染进程量的是它自己的 CSS px，Electron 的 bounds 用 DIP，缩放 100% 时两者一致。
+    try {
+      const size = this.win.getContentSize();
+      if (size && size[0] > 0 && size[1] > 0) {
+        x = Math.min(x, size[0]);
+        y = Math.min(y, size[1]);
+        width = Math.max(0, Math.min(width, size[0] - x));
+        height = Math.max(0, Math.min(height, size[1] - y));
+      }
+    } catch (e) { /* 窗口正在销毁时读不到尺寸，按原值走 */ }
+    const next = { x: x, y: y, width: width, height: height };
     // 页面还没完成布局时渲染进程会报 0×0，如果照单全收，视图就被压成 0 像素
     // —— 页面一片空白、坐标点击全落空、连正文都写不进去。这种「塌陷」直接忽略。
     const collapsed = next.width < 80 || next.height < 80;
