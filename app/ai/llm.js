@@ -383,6 +383,227 @@ class AI {
     throw lastErr || new Error('AI 调用失败');
   }
 
+  /**
+   * 带工具调用的对话（function calling）。
+   * openai 协议（含 DeepSeek）：POST /chat/completions，带 tools 与 tool_choice:'auto'，解析 message.tool_calls。
+   * anthropic 协议：tools 用 input_schema，解析 content 里的 tool_use 块。
+   * tools 为空数组时就是普通对话。
+   * 兜底：若请求带 tools 报错（网关不支持），改为在系统提示追加 JSON 工具约定，从文本里解析一次。
+   * 返回 { text, toolCalls:[{id,name,args}], usage }。
+   */
+  async chatTools(messages, tools, opts = {}) {
+    const onToken = opts.onToken || null;
+    const onEvent = opts.onEvent || null;
+    const signal = opts.signal || null;
+    const ai = this.raw();
+    const provider = this.active();
+    if (!provider.baseUrl) throw new Error('未配置接口地址（Base URL）');
+    if (!provider.model) throw new Error('未配置模型名');
+
+    const hasTools = Array.isArray(tools) && tools.length > 0;
+    let barrier = false;
+    let lastErr = null;
+    const maxAttempts = 4;
+    const backoff = [1500, 4000, 9000];
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let timer = null;
+      try {
+        const ctrl = new AbortController();
+        timer = setTimeout(() => ctrl.abort(), ai.timeoutMs || 180000);
+        if (signal && signal.addEventListener) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+
+        const req = this._toolsRequest(provider, messages, tools, hasTools, barrier);
+        const res = await fetch(req.url, {
+          method: 'POST',
+          headers: req.headers,
+          body: JSON.stringify(req.body),
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          const txt = await res.text().catch(() => '');
+          let hint = '';
+          if (res.status === 401 || res.status === 403) hint = '（Key 无效或无权限）';
+          else if (res.status === 404) hint = '（接口地址不对，检查 Base URL 是否需要 /v1）';
+          else if (res.status === 429) hint = '（触发限流，稍后再试）';
+          throw new Error('HTTP ' + res.status + hint + ' ' + truncate(txt, 180));
+        }
+        const j = await res.json();
+        let usage = null;
+        try { usage = j && j.usage ? j.usage : null; } catch (e) { usage = null; }
+        this.lastUsage = normalizeUsage(usage, {
+          promptTokens: approxTokens(JSON.stringify(messages || [])),
+          completionTokens: 0,
+        });
+        const parsed = this._parseToolsResponse(req.protocol, j);
+        if (parsed.toolCalls && parsed.toolCalls.length) {
+          if (onToken) onToken(parsed.text || '');
+          return { text: parsed.text || '', toolCalls: parsed.toolCalls, usage: this.lastUsage };
+        }
+        if (barrier) {
+          const tc = this._parseFenceTool(parsed.text || '');
+          if (tc) return { text: parsed.text, toolCalls: [tc], usage: this.lastUsage };
+        }
+        if (parsed.text && parsed.text.trim()) {
+          if (onToken) onToken(parsed.text);
+          return { text: parsed.text, toolCalls: [], usage: this.lastUsage };
+        }
+        throw new Error('模型返回空内容');
+      } catch (e) {
+        if (timer) clearTimeout(timer);
+        if ((signal && signal.aborted) || (e && e.name === 'AbortError' && signal && signal.aborted)) {
+          throw new Error('已取消');
+        }
+        lastErr = e;
+        this.lastError = e.message;
+        const status = (e.message.match(/HTTP (\d{3})/) || [])[1];
+        // 网关不支持 tools：切到「文本 JSON 工具」兜底协议，只试一次
+        if (!barrier && hasTools) {
+          barrier = true;
+          if (this.logger) this.logger.warn('ai', '带 tools 的请求失败，改用文本兜底协议重试：' + e.message);
+          await sleep(300);
+          continue;
+        }
+        const retryable = !status || Number(status) >= 500 || Number(status) === 429;
+        if (!retryable || attempt >= maxAttempts - 1) break;
+        const baseWait = backoff[Math.min(attempt, backoff.length - 1)];
+        const wait = Number(status) === 429 ? Math.max(baseWait, 15000 * (attempt + 1)) : baseWait;
+        if (this.logger) this.logger.info('ai', (wait / 1000) + ' 秒后重试…');
+        await sleep(wait);
+      }
+    }
+    throw lastErr || new Error('AI 调用失败');
+  }
+
+  /** 组装带工具的请求（openai / anthropic）；barrier=true 时去掉 tools 并追加文本工具约定 */
+  _toolsRequest(provider, messages, tools, hasTools, barrier) {
+    const headers = { 'Content-Type': 'application/json' };
+    let body;
+    let url;
+    if (provider.protocol === 'anthropic') {
+      url = joinUrl(provider.baseUrl, '/messages');
+      headers['x-api-key'] = provider.apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+      const systemParts = [];
+      const conv = [];
+      for (const m of messages || []) {
+        if (!m) continue;
+        if (m.role === 'system') { if (m.content) systemParts.push(String(m.content)); }
+        else conv.push(m);
+      }
+      if (barrier && hasTools) {
+        systemParts.push('需要调用工具时只输出 ```json {"tool":"名字","args":{...}} ```。');
+      }
+      body = {
+        model: provider.model,
+        system: systemParts.join('\n'),
+        messages: this._anthropicToolMessages(conv),
+        max_tokens: this.raw().maxTokens || 8000,
+        temperature: this.raw().temperature,
+      };
+      if (hasTools && !barrier) {
+        body.tools = (tools || []).map((t) => ({
+          name: t.name,
+          description: t.description || '',
+          input_schema: t.input_schema || t.inputSchema || { type: 'object', properties: {} },
+        }));
+      }
+      return { url: url, headers: headers, body: body, protocol: 'anthropic' };
+    }
+    url = joinUrl(provider.baseUrl, '/chat/completions');
+    headers.Authorization = 'Bearer ' + provider.apiKey;
+    const msgs = [];
+    for (const m of messages || []) {
+      if (!m) continue;
+      if (m.role === 'system') { msgs.push({ role: 'system', content: String(m.content || '') }); continue; }
+      if (m.role === 'tool') { msgs.push({ role: 'tool', tool_call_id: m.tool_call_id, content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content) }); continue; }
+      if (m.role === 'assistant' && m.tool_calls) {
+        msgs.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) } })) });
+        continue;
+      }
+      msgs.push({ role: m.role, content: m.content });
+    }
+    if (barrier && hasTools) {
+      const hint = '\n需要调用工具时只输出 ```json {"tool":"名字","args":{...}} ```。';
+      if (msgs.length && msgs[0].role === 'system') msgs[0].content = String(msgs[0].content || '') + hint;
+      else msgs.unshift({ role: 'system', content: '你是助手。' + hint });
+    }
+    body = {
+      model: provider.model,
+      messages: msgs,
+      temperature: this.raw().temperature,
+      max_tokens: this.raw().maxTokens || 8000,
+      stream: false,
+    };
+    if (hasTools && !barrier) {
+      body.tools = (tools || []).map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description || '',
+          parameters: t.input_schema || t.inputSchema || { type: 'object', properties: {} },
+        },
+      }));
+      body.tool_choice = 'auto';
+    }
+    return { url: url, headers: headers, body: body, protocol: 'openai' };
+  }
+
+  /** anthropic 的消息格式：tool 结果转成 user 的 tool_result 块 */
+  _anthropicToolMessages(msgs) {
+    const out = [];
+    for (const m of msgs) {
+      if (m.role === 'tool') {
+        out.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content) }] });
+      } else if (m.role === 'assistant' && m.tool_calls) {
+        const blocks = [];
+        if (m.content) blocks.push({ type: 'text', text: String(m.content) });
+        for (const tc of m.tool_calls) {
+          blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args || {} });
+        }
+        out.push({ role: 'assistant', content: blocks });
+      } else {
+        out.push({ role: m.role, content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content) });
+      }
+    }
+    return out;
+  }
+
+  /** 解析 openai / anthropic 的回复为 { text, toolCalls } */
+  _parseToolsResponse(protocol, j) {
+    const parts = [];
+    const calls = [];
+    if (protocol === 'anthropic') {
+      const blocks = (j && j.content) || [];
+      for (const b of blocks) {
+        if (b && b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
+        else if (b && b.type === 'tool_use') calls.push({ id: b.id, name: b.name, args: typeof b.input === 'object' ? b.input : {} });
+      }
+    } else {
+      const msg = (j.choices && j.choices[0] && j.choices[0].message) || {};
+      if (typeof msg.content === 'string') parts.push(msg.content);
+      for (const tc of (msg.tool_calls || [])) {
+        if (!tc || tc.type !== 'function') continue;
+        let args = {};
+        try { args = typeof tc.function.arguments === 'string' ? JSON.parse(tc.function.arguments || '{}') : (tc.function.arguments || {}); } catch (e) { args = {}; }
+        calls.push({ id: tc.id, name: tc.function.name, args: args });
+      }
+    }
+    return { text: parts.join(''), toolCalls: calls };
+  }
+
+  /** 兜底协议：从文本里解析一次 ```json {"tool":"名字","args":{...}} ``` */
+  _parseFenceTool(text) {
+    const m = String(text).match(/```json\s*(\{[\s\S]*?\})\s*```/);
+    if (!m) return null;
+    try {
+      const o = JSON.parse(m[1]);
+      if (o && o.tool) return { id: 'call_' + Date.now().toString(36), name: String(o.tool), args: typeof o.args === 'object' ? o.args : {} };
+    } catch (e) { return null; }
+    return null;
+  }
+
+
   /** 从服务商拉取可用模型列表（OpenAI /models、Anthropic /models） */
   async listModels(override) {
     const p = this.active(override);
