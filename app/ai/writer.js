@@ -83,21 +83,23 @@ class Writer {
     return item;
   }
 
-  refsFor(project, outlineItem) {
+  async refsFor(project, outlineItem) {
     if (!this.settings.get('writing.useTrainingRefs', true)) return [];
     const refs = [];
     const query = (outlineItem && (outlineItem.goal + ' ' + outlineItem.conflict) || '') + ' ' + (project.meta.tone || '');
+    // 训练库 / 知识库可能是远程服务适配器（返回 Promise），统一 await
     try {
-      refs.push.apply(refs, this.training.references({
+      const t = await this.training.references({
         genre: project.meta.genre,
         count: this.settings.get('writing.refsCount', 4),
         extraQuery: query,
-      }) || []);
+      });
+      if (Array.isArray(t)) refs.push.apply(refs, t);
     } catch (e) { /* 训练库不可用时忽略 */ }
     // 知识库（只读挂载）优先取技法/结构类片段，作为写法参考
     if (this.knowledge) {
       try {
-        const kbRefs = this.knowledge.references({ genre: project.meta.genre, query: query, count: 2 }) || [];
+        const kbRefs = (await this.knowledge.references({ genre: project.meta.genre, query: query, count: 2 })) || [];
         for (let i = 0; i < kbRefs.length; i++) {
           refs.push({ text: kbRefs[i].text, category: kbRefs[i].category, name: kbRefs[i].name, source: 'kb' });
         }
@@ -123,7 +125,7 @@ class Writer {
       const ctx = this.projects.context(projectId);
       const prevChapter = fresh.chapters.filter(c => c.content && c.index < index).slice(-1)[0];
       const prevTail = prevChapter ? truncate(prevChapter.content.slice(-420), 420) : '';
-      const refs = this.refsFor(fresh, item);
+      const refs = await this.refsFor(fresh, item);
       this.emit(onEvent, { type: 'chapter:start', index, title: item.title, refs: refs.length });
       let buf = '';
       let lastEmit = 0;

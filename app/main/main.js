@@ -109,19 +109,41 @@ function broadcast(channel, payload) {
   }
 }
 
-function bootstrap() {
+async function bootstrap() {
   const dir = dataDir();
   const logger = new Logger(path.join(dir, 'logs'));
   const settings = new Settings(dir);
   const projects = new ProjectStore(dir);
-  const training = new TrainingDB(dir, logger, settings);
-  const knowledge = new KnowledgeIndex(dir, logger, settings);
   const updater = new Updater({ current: app.getVersion() });
-  const ai = new AI(settings, logger);
+
+  // —— 启动独立服务（knowledge-service / ai-service）：就绪则用远程适配器，失败则进程内兜底 ——
+  let svc = null;
+  let ai = null, training = null, knowledge = null;
+  try {
+    const { startAll } = require('../services/manager.js');
+    const svcResult = await startAll(dir, { knowledge: { healthMs: 3000 }, ai: { healthMs: 3000 } });
+    if (svcResult && svcResult.knowledge && svcResult.knowledge.ok && svcResult.ai && svcResult.ai.ok) {
+      const { createAiAdapter, createTrainingAdapter, createKnowledgeAdapter } = require('../services/adapters.js');
+      ai = createAiAdapter(svcResult.ai.client, settings);
+      training = createTrainingAdapter(svcResult.knowledge.client);
+      knowledge = createKnowledgeAdapter(svcResult.knowledge.client);
+      try { await ai.refreshHealth(); } catch (e) {}
+      svc = svcResult;
+      logger.ok('svc', '独立服务已就绪：knowledge=' + svcResult.knowledge.port + ' ai=' + svcResult.ai.port);
+    }
+  } catch (e) { logger.warn('svc', '启动独立服务失败，回退进程内：' + e.message); svc = null; }
+  if (!ai || !training || !knowledge) {
+    ai = new AI(settings, logger);
+    training = new TrainingDB(dir, logger, settings);
+    knowledge = new KnowledgeIndex(dir, logger, settings);
+    svc = null;
+  }
+
   const writer = new Writer({ ai, projects, training, knowledge, settings, logger });
   const publisher = new Publisher({ settings, projects, logger, shotDir: path.join(dir, 'shots') });
   const deps = {
     logger, settings, projects, training, knowledge, ai, writer, publisher, updater, dir,
+    svc: svc,
     getDriver: getDriver,
   };
   const runner = new JobRunner(deps);
@@ -162,7 +184,8 @@ function bootstrap() {
   deps.runner = runner;
   ctx = deps;
   logger.onLine((line) => send('log:line', line));
-  training.on('change', () => broadcast('db:changed', {}));
+  if (training && typeof training.on === 'function') training.on('change', () => broadcast('db:changed', {}));
+  if (knowledge && typeof knowledge.on === 'function') knowledge.on('change', () => broadcast('db:changed', {}));
   projects.on('change', (e) => send('project:changed', e));
 
   // —— 运行内核 + 能力注册表 + 内置 agent ——
@@ -789,7 +812,7 @@ function registerIpc() {
       return ctx.training.importText({ name: path.basename(fp), content: info.text, source: fp, bytes: info.bytes, encoding: info.encoding });
     });
     kickIndex();
-    return out;
+    return Promise.all(out);
   });
   handle('db:importPaths', (paths) => {
     const out = [];
@@ -800,7 +823,7 @@ function registerIpc() {
       } catch (e) { ctx.logger.warn('db', '导入失败 ' + fp + '：' + e.message); }
     }
     kickIndex();
-    return out;
+    return Promise.all(out);
   });
   handle('db:importSamples', () => {
     const dir = path.join(APP_ROOT, 'samples');
@@ -814,7 +837,7 @@ function registerIpc() {
         out.push(ctx.training.importText({ name: name, content: info.text, source: fp, bytes: info.bytes, encoding: info.encoding }));
       } catch (e) { ctx.logger.warn('db', '示例素材导入失败 ' + name + '：' + e.message); }
     }
-    return out;
+    return Promise.all(out);
   });
 
   handle('db:analyze', async (id) => {
@@ -822,14 +845,14 @@ function registerIpc() {
     return doc;
   });
   handle('db:analyzeAll', async () => {
-    const list = ctx.training.list().filter(d => d.engine !== 'api');
+    const list = (await ctx.training.list()).filter(d => d.engine !== 'api');
     const done = [];
     for (const d of list) {
       try { done.push(await ctx.training.analyzeWithAI(d.id, ctx.ai)); } catch (e) { ctx.logger.warn('db', '分析失败：' + e.message); }
     }
     return done;
   });
-  handle('db:remove', (id) => { ctx.training.remove(id); kickIndex(); return true; });
+  handle('db:remove', async (id) => { await ctx.training.remove(id); kickIndex(); return true; });
   handle('db:search', (q) => ctx.training.search(q.query, { k: q.k || 10, category: q.category }));
   handle('db:reindex', async () => {
     await ctx.training.buildIndexAsync({ onProgress: (p) => broadcast('db:progress', p) });
@@ -852,7 +875,7 @@ function registerIpc() {
     broadcast('kb:changed', {});
     return root;
   });
-  handle('kb:remove', (id) => { ctx.knowledge.removeRoot(id); broadcast('kb:changed', {}); return true; });
+  handle('kb:remove', async (id) => { await ctx.knowledge.removeRoot(id); broadcast('kb:changed', {}); return true; });
   handle('kb:scan', async (p) => {
     const res = await ctx.knowledge.scan({ onProgress: (pr) => broadcast('kb:progress', pr) });
     broadcast('kb:changed', {});
@@ -929,13 +952,13 @@ function registerIpc() {
 
     // 4) 训练库
     try {
-      const docs = ctx.training.list() || [];
+      const docs = (await ctx.training.list()) || [];
       add('训练数据库', true, docs.length + ' 篇素材');
     } catch (e) { add('训练数据库', false, e.message); }
 
     // 5) 知识库挂载
     try {
-      const roots = (ctx.knowledge && ctx.knowledge.listRoots && ctx.knowledge.listRoots()) || [];
+      const roots = (ctx.knowledge && ctx.knowledge.listRoots && (await ctx.knowledge.listRoots())) || [];
       add('知识库挂载', true, roots.length + ' 个目录');
     } catch (e) { add('知识库挂载', false, e.message); }
 
@@ -1045,7 +1068,7 @@ if (!skipLock) {
 
 app.whenReady().then(async () => {
   nativeTheme.themeSource = 'dark';
-  bootstrap();
+  try { await bootstrap(); } catch (e) { if (ctx && ctx.logger) ctx.logger.error('boot', e.message); }
   registerIpc();
   createMainWindow();
   if (backgroundEnabled() && !isE2EArg && !process.env.NS_E2E && !process.env.NS_BG_PROBE && process.env.NS_NO_TRAY !== '1') {
@@ -1854,4 +1877,4 @@ function logCrash(kind, err) {
 }
 process.on('uncaughtException', (e) => logCrash('uncaught', e));
 process.on('unhandledRejection', (e) => logCrash('rejection', e));
-app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} });
+app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (ctx && ctx.svc) require('../services/manager.js').stopAll(ctx.svc); } catch (e) {} });
