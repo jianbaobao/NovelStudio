@@ -44,6 +44,7 @@
       <button class="rail-btn" data-view="meta" title="作品设定"><svg viewBox="0 0 24 24"><use href="#i-layers"/></svg><span>设定</span></button>
       <button class="rail-btn" data-view="chapters" title="章节管理"><svg viewBox="0 0 24 24"><use href="#i-list"/></svg><span>章节</span></button>
       <button class="rail-btn" data-view="browser" title="内置浏览器"><svg viewBox="0 0 24 24"><use href="#i-globe"/></svg><span>浏览器</span></button>
+      <button class="rail-btn" data-view="agent" title="AI 助手（内置 agent）"><svg viewBox="0 0 24 24"><use href="#i-cpu"/></svg><span>AI 助手</span></button>
       <button class="rail-btn" data-view="materials" title="训练素材"><svg viewBox="0 0 24 24"><use href="#i-database"/></svg><span>素材</span></button>
       <div class="rail-spacer"></div>
       <button class="rail-btn" data-view="settings" title="设置"><svg viewBox="0 0 24 24"><use href="#i-settings"/></svg><span>设置</span></button>
@@ -271,6 +272,41 @@
             <div class="row-actions">
               <button class="btn ghost" id="btnBrowserDevtools">打开 DevTools</button>
              
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-agent" hidden>
+        <div class="view-head">
+          <h1>AI 助手</h1>
+          <div class="head-actions">
+            <button class="btn ghost" id="agentClear">清空会话</button>
+            <button class="btn primary" id="agentCopyLog">复制日志</button>
+          </div>
+        </div>
+        <div class="agent-wrap">
+          <div class="agent-chat">
+            <div class="agent-messages" id="agentMessages">
+              <div class="agent-msg-empty">还没有对话，输入问题开始与 AI 助手交互</div>
+            </div>
+            <div class="agent-input-wrap">
+              <textarea class="agent-input" id="agentInput" rows="1" placeholder="输入你的问题，按回车发送（Shift+回车换行）"></textarea>
+              <button class="btn primary" id="agentSend">发送</button>
+            </div>
+          </div>
+          <div class="agent-side">
+            <div class="card">
+              <div class="card-head"><h2>能力</h2></div>
+              <div class="agent-caps" id="agentCaps">加载中…</div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>轨迹</h2></div>
+              <div class="agent-trace" id="agentTrace">暂无轨迹</div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>审批</h2></div>
+              <div class="agent-approvals" id="agentApprovals">暂无审批</div>
             </div>
           </div>
         </div>

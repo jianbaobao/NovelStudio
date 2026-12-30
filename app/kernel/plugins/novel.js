@@ -225,9 +225,11 @@ async function runContinue(ctx, p, h) {
   const context = ctx.projects.context ? ctx.projects.context(project.id) : null;
   const styleNotes = readStyleNotes(ctx);
   const chapters = (project.chapters || []).slice().sort(function (a, b) { return a.index - b.index; });
-  const targetIndex = Number.isInteger(p.chapterIndex) ? p.chapterIndex + 1
+  // chapterIndex 为「要续写的目标章」：缺省时自动取下一章（优先 ctx.projects.context().nextIndex）。
+  const targetIndex = Number.isInteger(p.chapterIndex) ? p.chapterIndex
     : (context && Number.isInteger(context.nextIndex) ? context.nextIndex
       : (chapters.length ? chapters[chapters.length - 1].index + 1 : 1));
+  if (!Number.isInteger(targetIndex) || targetIndex < 1) throw new Error('chapterIndex 必须是从 1 开始的整数');
   const targetWords = Math.max(200, Number(p.targetWords) || DEFAULT_TARGET_WORDS);
   const meta = project.meta || {};
   const goalItem = (project.outline || []).find(function (o) { return o.index === targetIndex; });
@@ -675,7 +677,7 @@ const P = {
   projectId: { type: 'string', description: '项目 id' },
   style: { type: 'object', description: '本次写作风格覆盖（可选）：perspective/tense/pacing/dialogueRatio/bannedWords/notes' },
   chapters: { type: 'number', description: '计划章节数（可选）' },
-  chapterIndex: { type: 'number', description: '章节序号（从 1 开始，可选）' },
+  chapterIndex: { type: 'number', description: '章节序号（从 1 开始，可选）；continue 中指目标章，缺省自动取下一章' },
   targetWords: { type: 'number', description: '目标字数，默认 3000，不设上限' },
   content: { type: 'string', description: '章节正文' },
   title: { type: 'string', description: '章节标题（可选）' },
@@ -691,7 +693,7 @@ function schema(properties, required) {
 
 const NOVEL_TOOLS = [
   { id: 'novel:outline', group: GROUP, title: '全书大纲', desc: '生成/重构分卷+章节要点大纲，覆盖全书，不设人为章数上限', params: schema({ projectId: P.projectId, style: P.style, chapters: P.chapters }), danger: 'safe', tags: ['大纲', '规划'] },
-  { id: 'novel:continue', group: GROUP, title: '续写下一章', desc: '按前文续写下一章草稿（自动带前 2~3 章结尾 + 本章开头），仅返回正文与摘要，不写入库', params: schema({ projectId: P.projectId, chapterIndex: P.chapterIndex, targetWords: P.targetWords, style: P.style }), danger: 'safe', tags: ['续写', '草稿'] },
+  { id: 'novel:continue', group: GROUP, title: '续写下一章', desc: '按前文续写下一章草稿（自动带前 2~3 章结尾 + 本章开头）；chapterIndex 为目标章，缺省取下一章；仅返回正文与摘要，不写入库', params: schema({ projectId: P.projectId, chapterIndex: P.chapterIndex, targetWords: P.targetWords, style: P.style }), danger: 'safe', tags: ['续写', '草稿'] },
   { id: 'novel:saveChapter', group: GROUP, title: '保存章节', desc: '把草稿写回项目某章（写库，需用户审批）', params: schema({ projectId: P.projectId, chapterIndex: P.chapterIndex, content: P.content, title: P.title }, ['projectId', 'chapterIndex', 'content']), danger: 'approve', tags: ['写库', '章节'] },
   { id: 'novel:polish', group: GROUP, title: '章节润色', desc: '按强度润色指定章节，保持情节与人称不变', params: schema({ projectId: P.projectId, chapterIndex: P.chapterIndex, intensity: P.intensity }, ['projectId', 'chapterIndex']), danger: 'safe', tags: ['润色'] },
   { id: 'novel:rewrite', group: GROUP, title: '按意见改写', desc: '根据反馈意见改写指定章节', params: schema({ projectId: P.projectId, chapterIndex: P.chapterIndex, note: P.note }, ['projectId', 'chapterIndex', 'note']), danger: 'safe', tags: ['改写'] },

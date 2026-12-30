@@ -147,13 +147,18 @@ async function main() {
     active() { return tab; },
     state() { return { tabs: [tab] }; },
   };
+  const caps = [];
   const kernel = {
     ctx: { browser, settings: { get(k) { return k === 'browser.debugPort' ? undefined : undefined; } }, logger: { warn() {} } },
-    register: function () {},
+    register: function (cap) { caps.push(cap); },
   };
 
   DS.init(kernel);
-  check('init registered capabilities', typeof kernel.register === 'function', 'init 返回');
+  check('init returns ok', typeof kernel.register === 'function', 'init 返回');
+  check('init registers 3 capabilities', caps.length === 3, 'caps=' + caps.length);
+  const capIds = caps.map(function (c) { return c.id; });
+  check('capability ids', capIds.indexOf('browser:debugStart') >= 0 && capIds.indexOf('browser:debugStop') >= 0 && capIds.indexOf('browser:debugStatus') >= 0, capIds.join(','));
+  check('all capabilities danger safe + run', caps.every(function (c) { return c.danger === 'safe' && typeof c.run === 'function'; }), '');
 
   // start (port 0 -> ephemeral)
   const st = await DS.start(kernel, { port: 0 });

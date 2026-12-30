@@ -164,6 +164,34 @@ function bootstrap() {
   logger.onLine((line) => send('log:line', line));
   training.on('change', () => broadcast('db:changed', {}));
   projects.on('change', (e) => send('project:changed', e));
+
+  // —— 运行内核 + 能力注册表 + 内置 agent ——
+  const { Kernel } = require('../kernel.js');
+  const { createAgent } = require('../kernel/agent.js');
+  const kernel = new Kernel({ settings, logger, version: app.getVersion() });
+  ctx.kernel = kernel;
+  ctx.agent = createAgent(kernel, ai, logger);
+
+  kernel.ctx.ai = ai;
+  kernel.ctx.projects = projects;
+  kernel.ctx.settings = settings;
+  kernel.ctx.logger = logger;
+  kernel.ctx.knowledge = knowledge;
+  kernel.ctx.training = training;
+  kernel.ctx.runner = runner;
+  kernel.ctx.writer = writer;
+  kernel.ctx.publisher = publisher;
+  // browser 在 createMainWindow() 中创建，稍后延迟注入
+
+  try {
+    const { register: registerNovel } = require('../kernel/plugins/novel.js');
+    registerNovel(kernel);
+  } catch (e) { ctx.logger.warn('kernel', '小说插件注册失败：' + e.message); }
+  try {
+    const { init: initDebug } = require('../browser/debugserver.js');
+    initDebug(kernel);
+  } catch (e) { ctx.logger.warn('kernel', '浏览器调试注册失败：' + e.message); }
+
   return deps;
 }
 
@@ -258,6 +286,8 @@ function createMainWindow() {
 
   browser = new BrowserManager({ window: mainWindow, settings: ctx.settings, logger: ctx.logger });
   browser.on('state', (s) => send('browser:state', s));
+  // 延迟注入：browser 实例在 bootstrap 之后才创建，补到 kernel.ctx 供内核能力使用
+  if (ctx.kernel) { ctx.kernel.ctx.browser = browser; }
 
   const persist = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -946,6 +976,23 @@ function registerIpc() {
   handle('app:dataDir', () => ctx.dir);
   handle('app:openDataDir', () => { shell.openPath(ctx.dir); return tinytrue; });
   handle('app:quit', () => { isQuitting = true; setTimeout(() => app.quit(), 400); return true; });
+
+  // —— 自动把内核能力暴露为 IPC 通道 kernel:list / kernel:approvals / kernel:resolveApproval / kernel:call:<id> ——
+  (function exposeKernelChannels() {
+    if (!ctx || !ctx.kernel) return;
+    const k = ctx.kernel;
+    handle('kernel:list', () => k.list());
+    handle('kernel:approvals', () => k.approvals);
+    handle('kernel:resolveApproval', (p) => k.resolveApproval(p && p.id, p && p.approved, p && p.note));
+    k.list().forEach(function (cap) {
+      const ch = 'kernel:call:' + (cap.id || '').replace(/:/g, '_');
+      handle(ch, async (args) => {
+        const cap2 = k.get(cap.id);
+        if (!cap2) throw new Error('能力不存在：' + cap.id);
+        return k.call(cap.id, args || {}, { onEvent: undefined });
+      });
+    });
+  })();
 }
 
 function tinytrue(){ return true; }

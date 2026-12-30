@@ -2194,6 +2194,138 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
     }
   };
 })();
+/* ================== AI 助手（内置 agent） ================== */
+(function initAgent() {
+  const rail = document.querySelector('.rail-btn[data-view="agent"]');
+  const view = document.getElementById('view-agent');
+  const msgs = document.getElementById('agentMessages');
+  const input = document.getElementById('agentInput');
+  const btnSend = document.getElementById('agentSend');
+  const btnClear = document.getElementById('agentClear');
+  const btnCopy = document.getElementById('agentCopyLog');
+  const capsBox = document.getElementById('agentCaps');
+  const traceBox = document.getElementById('agentTrace');
+  const apprBox = document.getElementById('agentApprovals');
+  if (!rail || !view || !msgs) return;
+
+  let state = { caps: [], pendingApprovals: [] };
+
+  function addMsg(role, text) {
+    var div = document.createElement('div');
+    div.className = 'agent-msg ' + role;
+    var avatar = document.createElement('div');
+    avatar.className = 'avatar';
+    avatar.textContent = role === 'user' ? 'U' : 'A';
+    var body = document.createElement('div');
+    body.className = 'body';
+    body.textContent = text;
+    div.appendChild(avatar);
+    div.appendChild(body);
+    msgs.appendChild(div);
+    msgs.scrollTop = msgs.scrollHeight;
+    var empty = msgs.querySelector('.agent-msg-empty');
+    if (empty) empty.remove();
+  }
+
+  async function loadCaps() {
+    try {
+      var r = await invoke('kernel:list', {});
+      state.caps = (r && r.data) || [];
+      var novel = state.caps.filter(function (c) { return c.group === '小说'; });
+      capsBox.innerHTML = novel.map(function (c) {
+        return '<div class="cap"><span class="cap-id">' + escapeHtml(c.id) + '</span>' +
+          (c.danger === 'approve' ? '<span class="cap-cap-danger">[审批]</span>' : '') +
+          '<div style="color:var(--muted);font-size:11px">' + escapeHtml(c.desc || '') + '</div></div>';
+      }).join('') || '<div style="color:var(--muted);font-size:11px">暂无小说能力</div>';
+    } catch (e) {
+      capsBox.innerHTML = '<div style="padding:8px;color:#f47174">加载能力表失败：' + escapeHtml(e.message) + '</div>';
+    }
+  }
+
+  async function refreshApprovals() {
+    try {
+      var r = await invoke('kernel:approvals', {});
+      state.pendingApprovals = (r && r.data) || [];
+      apprBox.innerHTML = state.pendingApprovals.map(function (a) {
+        return '<div class="item"><div>' + escapeHtml(a.capId) + '</div>' +
+          '<button class="btn ghost" onclick="window.__agentApprove(' + a.id + ', true)">批准</button>' +
+          '<button class="btn ghost" onclick="window.__agentApprove(' + a.id + ', false)">拒绝</button></div>';
+      }).join('') || '暂无审批';
+    } catch (e) {
+      apprBox.innerHTML = '<div style="color:var(--muted);font-size:11px">审批加载失败</div>';
+    }
+  }
+
+  async function runAgent() {
+    var q = input.value.trim();
+    if (!q) return;
+    addMsg('user', q);
+    input.value = '';
+    input.style.height = 'auto';
+
+    addMsg('agent', '…');
+    var lastMsg = msgs.lastElementChild;
+
+    try {
+      var r = await invoke('agent:run', { task: q });
+      var text = (r && r.data && r.data.text) || '(无返回)';
+      lastMsg.textContent = text;
+    } catch (e) {
+      lastMsg.textContent = '调用失败：' + escapeHtml(e.message);
+      lastMsg.className = 'agent-msg agent';
+    }
+    msgs.scrollTop = msgs.scrollHeight;
+    refreshApprovals();
+  }
+
+  rail.onclick = function () {
+    switchView('agent');
+    loadCaps();
+    refreshApprovals();
+  };
+
+  btnSend.onclick = runAgent;
+  input.onkeydown = function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runAgent(); }
+  };
+  input.oninput = function () {
+    input.style.height = 'auto';
+    input.style.height = Math.min(120, input.scrollHeight) + 'px';
+  };
+
+  btnClear.onclick = function () {
+    msgs.innerHTML = '';
+    var empty = document.createElement('div');
+    empty.className = 'agent-msg-empty';
+    empty.textContent = '还没有对话，输入问题开始与 AI 助手交互';
+    msgs.appendChild(empty);
+  };
+
+  btnCopy.onclick = async function () {
+    var text = Array.from(msgs.querySelectorAll('.body')).map(function (b) { return b.textContent; }).join('\n\n');
+    await navigator.clipboard.writeText(text);
+    toast('日志已复制', 'ok');
+  };
+
+  window.__agentApprove = async function (id, approved) {
+    try {
+      await invoke('kernel:resolveApproval', { id: id, approved: approved });
+      toast(approved ? '已批准' : '已拒绝', 'ok');
+      refreshApprovals();
+    } catch (e) {
+      toast('审批失败：' + e.message, 'err');
+    }
+  };
+
+  var origSwitchView = window.switchView;
+  window.switchView = function (name) {
+    if (origSwitchView) origSwitchView(name);
+    if (name === 'agent') { loadCaps(); refreshApprovals(); }
+  };
+
+  setInterval(refreshApprovals, 5000);
+})();
+
 
 /* ================== 设置导入导出 ================== */
 (function initSettingsIO() {
