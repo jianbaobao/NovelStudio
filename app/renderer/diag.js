@@ -52,7 +52,8 @@
 
   document.getElementById('diagEnv').onclick = async function () {
     try {
-      var items = await invoke('diag:run', {});
+      var res = await invoke('diag:run', {});
+      var items = (res && res.items) || [];
       var lines = items.map(function (it) { return (it.ok ? '[OK] ' : '[!] ') + it.name + '：' + it.detail; });
       var bad = items.filter(function (it) { return !it.ok; });
       setResult('环境自检（' + (items.length - bad.length) + '/' + items.length + ' 通过）', lines.join('\n'));

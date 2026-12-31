@@ -1247,10 +1247,12 @@ function registerIpc() {
         const b = floatWindow.getBounds();
         if (compact) {
           floatExpandedHeight = b.height;
+          floatWindow.setMinimumSize(300, 40);   // 放低最小高度，允许缩到标题栏（否则被 minHeight 360 钳制）
           floatWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: 44 }, false);
           floatWindow.setResizable(false);
         } else {
           const h = floatExpandedHeight > 100 ? floatExpandedHeight : 560;
+          floatWindow.setMinimumSize(300, 360);  // 恢复
           floatWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: h }, false);
           floatWindow.setResizable(true);
         }
