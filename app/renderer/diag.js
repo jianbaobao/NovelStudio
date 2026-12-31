@@ -21,6 +21,8 @@
   if (btn) btn.onclick = show;
   document.getElementById('diagClose').onclick = hide;
   mask.addEventListener('click', function (e) { if (e.target === mask) hide(); });
+  // 托盘 / 其它入口唤起诊断弹窗
+  if (window.api && window.api.on) { try { window.api.on('diag:open', show); } catch (e) {} }
 
   document.getElementById('diagTutorial').onclick = function () {
     invoke('app:openExternal', { url: 'https://github.com/jianbaobao/NovelStudio/blob/main/README.md' }).catch(function (e) { toast('打开失败：' + e.message, 'err'); });
@@ -28,6 +30,9 @@
   document.getElementById('diagBackup').onclick = function () {
     invoke('app:openDataDir', {}).then(function () { toast('已打开数据目录', 'ok'); }).catch(function (e) { toast('打开失败：' + e.message, 'err'); });
   };
+
+  var settingsBtn = document.getElementById('diagSettings');
+  if (settingsBtn) settingsBtn.onclick = function () { hide(); if (typeof switchView === 'function') switchView('settings'); };
 
   document.getElementById('diagEnv').onclick = async function () {
     try {

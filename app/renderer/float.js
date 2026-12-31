@@ -217,4 +217,25 @@ var budgetSave = $('#floatBudgetSave');
 if (budgetSave) budgetSave.onclick = saveBudget;
 var budgetInput = $('#floatBudget');
 if (budgetInput) budgetInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveBudget(); } });
+
+// —— 浮窗内 AI 诊断：收集环境 + AI 分析，结果写入对话区 ——
+var diagBtn = $('#floatDiag');
+if (diagBtn) diagBtn.onclick = async function () {
+  if (state.busy) return;
+  state.busy = true;
+  setState('诊断中…');
+  addMsg('user', 'AI 诊断');
+  var bd = addMsg('agent', '正在收集环境信息并请 AI 分析…（可能需要十几秒）');
+  try {
+    var r = await invoke('diag:ai', {});
+    bd.textContent = (r && r.text) || '(AI 未返回内容)';
+    setState('就绪');
+  } catch (e) {
+    bd.textContent = '诊断失败：' + e.message;
+    setState('错误');
+  } finally {
+    state.busy = false;
+    msgs.scrollTop = msgs.scrollHeight;
+  }
+};
 window.addEventListener('focus', function () { loadCaps(); refreshApprovals(); loadPolicy(); loadCost(); });

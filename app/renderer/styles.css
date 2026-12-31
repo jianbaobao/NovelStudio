@@ -1139,6 +1139,9 @@ select.input {
 .diag-ai:hover { background: #3a7bff; }
 .diag-ai:disabled { opacity: .6; cursor: default; }
 .diag-ai svg { width: 16px; height: 16px; }
+.diag-quick { display: inline-flex; align-items: center; gap: 7px; background: transparent; color: var(--text2); border: 1px solid #2b4a80; border-radius: 10px; padding: 11px 14px; font-size: 13px; font-weight: 600; cursor: pointer; margin-right: 8px; }
+.diag-quick:hover { color: #7fb0ff; border-color: #3a7bff; }
+.diag-quick svg { width: 15px; height: 15px; }
 .diag-result { margin-top: 14px; border: 1px solid #242c3d; border-radius: 10px; background: #10141d; overflow: hidden; }
 .diag-result-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #171c28; border-bottom: 1px solid #242c3d; font-size: 12px; font-weight: 600; }
 .diag-copy { background: transparent; border: 1px solid #2b4a80; color: #7fb0ff; border-radius: 6px; font-size: 11px; padding: 3px 8px; cursor: pointer; }

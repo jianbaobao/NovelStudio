@@ -128,6 +128,7 @@ function ensureTray() {
         { label: '隐藏窗口（继续后台运行）', click: () => { try { mainWindow && mainWindow.hide(); } catch (e) {} } },
         { type: 'separator' },
         { label: 'AI 浮窗', click: () => toggleFloatWindow() },
+        { label: 'AI 诊断', click: () => { showMainWindow(); try { mainWindow.webContents.send('diag:open'); } catch (e) {} } },
         { label: trayTip, enabled: false },
         { type: 'separator' },
         { label: '退出墨引', click: () => { isQuitting = true; app.quit(); } },

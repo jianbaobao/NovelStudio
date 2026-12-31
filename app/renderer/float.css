@@ -83,6 +83,9 @@ button { font-family: inherit; cursor: pointer; }
 .ctrl-cost-input { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
 .ctrl-cost-input input { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 11px; padding: 4px 6px; }
 .ctrl-cost-input button { background: var(--accent); border: none; border-radius: 6px; color: #fff; font-size: 11px; padding: 4px 10px; }
+.ctrl-diag { margin-top: 8px; display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; background: #2b6cff; border: none; border-radius: 8px; color: #fff; font-size: 12px; font-weight: 600; padding: 9px 10px; cursor: pointer; }
+.ctrl-diag:hover { background: #3a7bff; }
+.ctrl-diag svg { width: 14px; height: 14px; }
 
 /* 审批 */
 .appr-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; }
