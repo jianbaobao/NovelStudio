@@ -142,6 +142,17 @@ async function start(opts) {
   const port = resolvePort(Object.assign({}, cli, opts));
   const logger = new Logger(path.join(dataDir, 'logs'));
   const settings = new Settings(dataDir);
+  // 主进程把解密后的 API Key 经环境变量注入（settings.json 里存的是密文，服务进程无法解密）
+  if (process.env.NS_AI_APIKEY) {
+    try {
+      const aiCfg = settings.get('ai') || {};
+      aiCfg.apiKey = process.env.NS_AI_APIKEY;
+      if (Array.isArray(aiCfg.providers)) {
+        aiCfg.providers.forEach(function (p) { if (p) p.apiKey = process.env.NS_AI_APIKEY; });
+      }
+      settings.data.ai = aiCfg;
+    } catch (e) {}
+  }
   const ai = new AI(settings, logger);
   const server = createApp({ settings: settings, logger: logger, ai: ai, port: port });
   await new Promise(function (resolve, reject) {

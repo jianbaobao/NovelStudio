@@ -2,6 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const DEFAULT_REPO = 'jianbaobao/NovelStudio';
@@ -28,6 +29,46 @@ function compareVersions(a, b) {
 }
 
 function isNewer(latest, current) { return compareVersions(latest, current) > 0; }
+
+/** 计算文件 SHA256（十六进制小写） */
+function sha256File(file) {
+  return new Promise(function (resolve, reject) {
+    const h = crypto.createHash('sha256');
+    const rs = fs.createReadStream(file);
+    rs.on('error', reject);
+    rs.on('data', function (d) { h.update(d); });
+    rs.on('end', function () { resolve(h.digest('hex')); });
+  });
+}
+
+/** 校验下载文件完整性：优先用 release 资产的 GitHub digest，其次拉取 SHA256SUMS 清单。失败即拒绝（fail-closed）。 */
+async function verifyChecksum(file, setupName, assets) {
+  const digest = (assets && assets.find && assets.find(function (a) { return a.name === setupName; }) || {}).digest;
+  if (digest && /^sha256:/i.test(String(digest))) {
+    const want = String(digest).replace(/^sha256:/i, '').toLowerCase();
+    const got = await sha256File(file);
+    if (got !== want) throw new Error('文件校验失败（SHA256 不匹配），已删除下载包');
+    return 'sha256:' + want;
+  }
+  // 没有 digest：尝试从 release 里的 SHA256SUMS 清单核对
+  const sums = (assets || []).find(function (a) { return /sha256sums/i.test(a.name || ''); });
+  if (sums && sums.url) {
+    const res = await fetch(sums.url, { headers: { 'User-Agent': 'moyin-updater' }, redirect: 'follow' });
+    if (res.ok) {
+      const text = await res.text();
+      const line = text.split(/\r?\n/).find(function (l) {
+        return new RegExp('\\s+\\*?' + setupName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$').test(l);
+      });
+      if (line) {
+        const want = String(line).trim().split(/\s+/)[0].toLowerCase();
+        const got = await sha256File(file);
+        if (got !== want) throw new Error('文件校验失败（SHA256 不匹配），已删除下载包');
+        return 'sha256:' + want;
+      }
+    }
+  }
+  throw new Error('无法校验文件完整性（无 checksum 信息），已拒绝安装');
+}
 
 /** 从 release 资源里挑安装包：优先安装版，其次便携版 */
 function pickAsset(assets) {
@@ -69,7 +110,7 @@ class Updater {
     const json = await res.json();
     const latest = String(json.tag_name || '').replace(/^v/i, '');
     const assets = (json.assets || []).map(function (a) {
-      return { name: a.name, size: a.size, url: a.browser_download_url, type: a.content_type };
+      return { name: a.name, size: a.size, url: a.browser_download_url, type: a.content_type, digest: a.digest || null };
     });
     const setup = pickAsset(assets);
     const data = {
@@ -121,6 +162,13 @@ class Updater {
       });
       report(true);
       if (got < 1024) throw new Error('下载内容为空');
+      // 商用安全：校验 SHA256，失败即删除并拒绝
+      try {
+        await verifyChecksum(file, info.setup.name, info.assets);
+      } catch (e) {
+        try { fs.unlinkSync(file); } catch (e2) {}
+        throw e;
+      }
       return { file: file, size: got, total: total };
     } finally {
       this._downloading = false;

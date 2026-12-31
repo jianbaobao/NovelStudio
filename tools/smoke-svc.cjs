@@ -9,7 +9,10 @@ const { createAiAdapter, createTrainingAdapter, createKnowledgeAdapter } = requi
 
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moyin-svcsmoke-'));
-  const svc = await startAll(dataDir, { knowledge: { healthMs: 4000 }, ai: { healthMs: 4000 } });
+  // 用随机端口避免与运行中的实例/其他冒烟冲突
+  const kport = 20000 + Math.floor(Math.random() * 20000);
+  const aport = kport + 1000;
+  const svc = await startAll(dataDir, { knowledge: { port: kport, healthMs: 4000 }, ai: { port: aport, healthMs: 4000 } });
   try {
     assert.strictEqual(svc.knowledge.ok, true, 'knowledge 服务应就绪');
     assert.strictEqual(svc.ai.ok, true, 'ai 服务应就绪');

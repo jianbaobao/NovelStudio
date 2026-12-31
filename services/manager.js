@@ -20,10 +20,10 @@ async function waitHealth(client, ms) {
   return false;
 }
 
-function spawnService(kind, dataDir, port) {
+function spawnService(kind, dataDir, port, extraEnv) {
   const script = serviceScript(kind);
   const portKey = 'NS_' + kind.toUpperCase() + '_PORT';
-  const env = Object.assign({}, process.env, { NS_DATA_DIR: dataDir });
+  const env = Object.assign({}, process.env, { NS_DATA_DIR: dataDir }, extraEnv || {});
   env[portKey] = String(port);
   // 在 Electron 主进程里用 ELECTRON_RUN_AS_NODE 让 electron 二进制充当 node；
   // 也允许 NS_SERVICE_NODE 显式指定系统 node。
@@ -45,7 +45,7 @@ function spawnService(kind, dataDir, port) {
 async function startService(kind, dataDir, opts) {
   opts = opts || {};
   const port = opts.port || DEFAULT_PORTS[kind];
-  const child = spawnService(kind, dataDir, port);
+  const child = spawnService(kind, dataDir, port, opts.env);
   const baseUrl = 'http://127.0.0.1:' + port;
   const client = createClient(baseUrl, { timeout: 60000 });
   const ok = await waitHealth(client, opts.healthMs || 6000);
@@ -58,8 +58,11 @@ async function startService(kind, dataDir, opts) {
 
 async function startAll(dataDir, opts) {
   opts = opts || {};
-  const knowledge = await startService('knowledge', dataDir, opts.knowledge);
-  const ai = await startService('ai', dataDir, opts.ai);
+  // 并行拉起两个服务，缩短启动时间（原先串行最坏 ~6s → ~3s）
+  const [knowledge, ai] = await Promise.all([
+    startService('knowledge', dataDir, opts.knowledge),
+    startService('ai', dataDir, opts.ai),
+  ]);
   return { knowledge: knowledge, ai: ai };
 }
 

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Tray, Menu, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Tray, Menu, nativeImage, globalShortcut, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -169,6 +169,18 @@ async function bootstrap() {
   const dir = dataDir();
   const logger = new Logger(path.join(dir, 'logs'));
   const settings = new Settings(dir);
+  // 商用安全：AI API Key 落盘加密（Electron safeStorage/DPAPI），进程内读取时解密
+  let aiKeyPlain = '';
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      settings.setCipher({
+        encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
+        decrypt: (b64) => safeStorage.decryptString(Buffer.from(b64, 'base64')),
+      });
+      settings.save(); // 触发一次加密落盘（旧明文 key 转密文；幂等）
+    }
+  } catch (e) { /* 加密不可用时保持明文（仅本机开发/无密钥环环境） */ }
+  aiKeyPlain = settings.get('ai.apiKey', ''); // 解密后的明文（仅主进程持有，传给 ai-service）
   const projects = new ProjectStore(dir);
   const updater = new Updater({ current: app.getVersion() });
 
@@ -177,7 +189,7 @@ async function bootstrap() {
   let ai = null, training = null, knowledge = null;
   try {
     const { startAll } = require('../services/manager.js');
-    const svcResult = await startAll(dir, { knowledge: { healthMs: 3000 }, ai: { healthMs: 3000 } });
+    const svcResult = await startAll(dir, { knowledge: { healthMs: 3000 }, ai: { healthMs: 3000, env: { NS_AI_APIKEY: aiKeyPlain } } });
     if (svcResult && svcResult.knowledge && svcResult.knowledge.ok && svcResult.ai && svcResult.ai.ok) {
       const { createAiAdapter, createTrainingAdapter, createKnowledgeAdapter } = require('../services/adapters.js');
       ai = createAiAdapter(svcResult.ai.client, settings);
@@ -421,8 +433,27 @@ function createDbWindow() {
 }
 
 function registerIpc() {
+  // 商用安全：只允许「主窗口 / AI 浮窗 / 训练库窗口」的渲染进程调用 IPC。
+  // 内置浏览器（WebContentsView）加载的是外部站点，无 preload 本已无法调用；
+  // 这里再校验 sender 兜底，防止任何第三方窗口/视图注入调用。
+  const allowedSender = (ev) => {
+    try {
+      const wc = ev && ev.sender;
+      if (!wc) return true; // 无 sender（测试桩 / 内部调用）放行
+      if (wc === (mainWindow && mainWindow.webContents)) return true;
+      if (wc === (floatWindow && floatWindow.webContents)) return true;
+      if (wc === (dbWindow && dbWindow.webContents)) return true;
+      return false;
+    } catch (e) { return false; }
+  };
   const handle = (ch, fn) => ipcMain.handle(ch, async (ev, payload) => {
-    try { return { ok: true, data: await fn(payload) }; }
+    try {
+      if (!allowedSender(ev)) {
+        ctx && ctx.logger.warn('ipc', '拒绝未知 sender 调用：' + ch);
+        return { ok: false, error: 'unauthorized sender' };
+      }
+      return { ok: true, data: await fn(payload) };
+    }
     catch (e) { ctx && ctx.logger.error('ipc', ch + ': ' + e.message); return { ok: false, error: e.message }; }
   });
 

@@ -143,7 +143,55 @@ class Settings {
     this.file = path.join(this.dataDir, 'settings.json');
     const saved = readJsonSafe(this.file, {}) || {};
     this.data = deepMerge(JSON.parse(JSON.stringify(DEFAULTS)), saved);
+    this._cipher = null; // 主进程注入 safeStorage 加解密；服务进程无 cipher 时保持明文透传
     this._migrateProviders();
+  }
+
+  /** 注入密钥加解密器（{encrypt(str)->b64, decrypt(b64)->str}）。仅在主进程可用。 */
+  setCipher(cipher) { this._cipher = cipher || null; }
+
+  _encryptStr(s) {
+    if (typeof s !== 'string' || !s || !this._cipher) return s;
+    if (s.indexOf('enc:') === 0) return s; // 已加密，不重复
+    try { return 'enc:' + this._cipher.encrypt(s); } catch (e) { return s; }
+  }
+
+  _decryptStr(s) {
+    if (typeof s !== 'string' || !s) return s;
+    if (s.indexOf('enc:') !== 0) return s; // 明文（旧配置）
+    if (!this._cipher) return ''; // 无法解密：不把密文当密钥用
+    try { return this._cipher.decrypt(s.slice(4)); } catch (e) { return ''; }
+  }
+
+  /** 写出前加密：返回一份 apiKey 已加密的副本，不改动 this.data */
+  _encryptData() {
+    if (!this._cipher) return this.data;
+    const copy = JSON.parse(JSON.stringify(this.data));
+    const ai = copy && copy.ai;
+    if (ai) {
+      if (typeof ai.apiKey === 'string') ai.apiKey = this._encryptStr(ai.apiKey);
+      if (Array.isArray(ai.providers)) {
+        ai.providers.forEach(function (p) { if (p && typeof p.apiKey === 'string') p.apiKey = this._encryptStr(p.apiKey); }, this);
+      }
+    }
+    return copy;
+  }
+
+  /** 读取后解密：返回 apiKey 已解密的副本 */
+  _decryptAi(ai) {
+    if (!ai || typeof ai !== 'object') return ai;
+    const out = {};
+    for (const k in ai) out[k] = ai[k];
+    if (typeof out.apiKey === 'string') out.apiKey = this._decryptStr(out.apiKey);
+    if (Array.isArray(out.providers)) {
+      out.providers = out.providers.map(function (p) {
+        const o = {};
+        for (const k in p) o[k] = p[k];
+        if (typeof o.apiKey === 'string') o.apiKey = this._decryptStr(o.apiKey);
+        return o;
+      }, this);
+    }
+    return out;
   }
 
   /** 兼容旧配置：没有 providers 时从顶层 baseUrl/apiKey/model 生成一条；并同步顶层字段 */
@@ -184,7 +232,12 @@ class Settings {
     const parts = String(key).split('.');
     let cur = this.data;
     for (const p of parts) { if (cur == null) return fallback; cur = cur[p]; }
-    return cur === undefined ? fallback : cur;
+    if (cur === undefined) return fallback;
+    // 解密 AI 密钥（主进程写入密文，读取时还原明文）
+    const k = String(key);
+    if (k === 'ai') return this._decryptAi(cur);
+    if (k.indexOf('ai.') === 0 && typeof cur === 'string') return this._decryptStr(cur);
+    return cur;
   }
   patch(patch) {
     this.data = deepMerge(this.data, patch || {});
@@ -217,7 +270,7 @@ class Settings {
     this.save();
     return this.data;
   }
-  save() { atomicWriteJson(this.file, this.data); return this.data; }
+  save() { atomicWriteJson(this.file, this._encryptData()); return this.data; }
 }
 
 module.exports = { Settings, DEFAULTS };
