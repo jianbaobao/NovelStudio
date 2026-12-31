@@ -129,20 +129,42 @@ class Writer {
       this.emit(onEvent, { type: 'chapter:start', index, title: item.title, refs: refs.length });
       let buf = '';
       let lastEmit = 0;
-      const res = await this.ai.chapter({
-        ctx, outlineItem: item, targetWords: words, refs, prevTail, signal,
-        platform: fresh.run.platform === 'qimao' ? '七猫中文网' : '番茄小说',
-        onDelta: (d) => {
-          buf += d;
-          const now = Date.now();
-          if (now - lastEmit > 90) {
-            lastEmit = now;
-            this.emit(onEvent, { type: 'chapter:delta', index, text: buf, chars: buf.length });
+      // 单章失败自动重试一次；仍失败则记错并跳过本章，不中断整个批量
+      let res = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          res = await this.ai.chapter({
+            ctx, outlineItem: item, targetWords: words, refs, prevTail, signal,
+            platform: fresh.run.platform === 'qimao' ? '七猫中文网' : '番茄小说',
+            onDelta: (d) => {
+              buf += d;
+              const now = Date.now();
+              if (now - lastEmit > 90) {
+                lastEmit = now;
+                this.emit(onEvent, { type: 'chapter:delta', index, text: buf, chars: buf.length });
+              }
+            },
+            // 实时 token 统计：约 5 次/秒，界面上的 tok/s 靠它刷新
+            onProgress: (u) => { this.emit(onEvent, Object.assign({ type: 'usage', index: index }, u)); },
+          });
+          break;
+        } catch (e) {
+          if (signal && signal.aborted) throw e;
+          if (attempt === 0) {
+            this.emit(onEvent, { type: 'warn', index, text: '第' + index + '章生成失败，自动重试一次…' });
+            await sleep(1500);
+          } else {
+            this.emit(onEvent, { type: 'error', index, text: '第' + index + '章生成失败：' + e.message });
+            if (this.logger) this.logger.error('writer', '第' + index + '章失败：' + e.message);
+            res = null;
           }
-        },
-        // 实时 token 统计：约 5 次/秒，界面上的 tok/s 靠它刷新
-        onProgress: (u) => { this.emit(onEvent, Object.assign({ type: 'usage', index: index }, u)); },
-      });
+        }
+      }
+      if (!res) {
+        results.push({ index: index, title: item.title, words: 0, content: '', error: '生成失败' });
+        index++;
+        continue;
+      }
       // 模型偶尔会把「不要写章节号/字数控制在…」这类提示词抄进正文，这里统一清掉
       const isQimao = (fresh.run && fresh.run.platform) === 'qimao';
       let content = sanitizeContent(res.content);

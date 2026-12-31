@@ -94,9 +94,16 @@ async function loadCost() {
   const line = $('#floatCostLine'), box = $('#floatBudget');
   try {
     const c = await invoke('ai:cost', {});
-    if (line) line.textContent = c.enabled
-      ? (c.used + ' / ' + c.budget + ' tokens（' + c.calls + ' 次）' + (c.over ? ' · 已超限！' : ''))
-      : (c.used + ' tokens · 未设上限');
+    if (line) {
+      const cost = (c.estimatedCost != null && isFinite(c.estimatedCost)) ? c.estimatedCost : 0;
+      let txt = c.enabled ? (c.used + ' / ' + c.budget + ' tokens') : (c.used + ' tokens');
+      txt += '（' + c.calls + ' 次）· 约 ¥' + cost;
+      if (c.over) txt += ' · 已超限！';
+      if (c.byProvider && c.byProvider.length) {
+        txt += '\n' + c.byProvider.slice(0, 3).map(function (p) { return p.provider + ' ' + p.tokens + ' tok ¥' + p.cost; }).join(' · ');
+      }
+      line.textContent = txt;
+    }
     if (box && !box.dataset.editing) box.value = c.budget || '';
   } catch (e) { if (line) line.textContent = '不可用'; }
 }
@@ -217,6 +224,13 @@ var budgetSave = $('#floatBudgetSave');
 if (budgetSave) budgetSave.onclick = saveBudget;
 var budgetInput = $('#floatBudget');
 if (budgetInput) budgetInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveBudget(); } });
+
+// —— 紧凑模式：切换 body.compact + 通知主进程调整窗口高度 ——
+var compactBtn = $('#floatCompact');
+if (compactBtn) compactBtn.onclick = function () {
+  var compact = document.body.classList.toggle('compact');
+  invoke('float:setCompact', { compact: compact }).catch(function () {});
+};
 
 // —— 浮窗内 AI 诊断：收集环境 + AI 分析，结果写入对话区 ——
 var diagBtn = $('#floatDiag');

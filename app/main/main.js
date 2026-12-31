@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Tray, Menu, nativeImage, globalShortcut, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Tray, Menu, nativeImage, globalShortcut, safeStorage, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -93,6 +93,22 @@ function createFloatWindow() {
   };
   floatWindow.on('resize', persist);
   floatWindow.on('move', persist);
+  // —— 贴边吸附：拖动结束后，若距屏幕工作区边缘 < 24px 则吸附 ——
+  const snapToEdge = () => {
+    try {
+      if (!floatWindow || floatWindow.isDestroyed() || !ctx) return;
+      const b = floatWindow.getBounds();
+      const wa = screen.getDisplayMatching(b).workArea;
+      const M = 24;
+      let nx = b.x, ny = b.y;
+      if (Math.abs(b.x - wa.x) <= M) nx = wa.x;
+      else if (Math.abs((b.x + b.width) - (wa.x + wa.width)) <= M) nx = wa.x + wa.width - b.width;
+      if (Math.abs(b.y - wa.y) <= M) ny = wa.y;
+      else if (Math.abs((b.y + b.height) - (wa.y + wa.height)) <= M) ny = wa.y + wa.height - b.height;
+      if (nx !== b.x || ny !== b.y) floatWindow.setBounds({ x: nx, y: ny, width: b.width, height: b.height }, false);
+    } catch (e) {}
+  };
+  floatWindow.on('moved', snapToEdge);
   floatWindow.on('closed', () => { floatWindow = null; });
   return floatWindow;
 }
@@ -223,7 +239,7 @@ async function bootstrap() {
           if (!g.ok) throw new Error(g.error);
           const out = await orig.apply(this, arguments);
           const usage = (out && out.usage) || ai.lastUsage || null;
-          costGuard.record(usage);
+          costGuard.record(usage, settings.get('ai.provider'));
           return out;
         };
       };
@@ -1222,6 +1238,26 @@ function registerIpc() {
   }
 
   // —— 全局 AI 浮窗 ——
+  // —— 浮窗紧凑模式：只显示标题栏（拖拽条），展开时恢复 ——
+  let floatExpandedHeight = 0;
+  handle('float:setCompact', (p) => {
+    const compact = !!(p && p.compact);
+    if (floatWindow && !floatWindow.isDestroyed()) {
+      try {
+        const b = floatWindow.getBounds();
+        if (compact) {
+          floatExpandedHeight = b.height;
+          floatWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: 44 }, false);
+          floatWindow.setResizable(false);
+        } else {
+          const h = floatExpandedHeight > 100 ? floatExpandedHeight : 560;
+          floatWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: h }, false);
+          floatWindow.setResizable(true);
+        }
+      } catch (e) {}
+    }
+    return { compact: compact };
+  });
   handle('float:show', () => { showFloatWindow(); return true; });
   handle('float:toggle', () => { toggleFloatWindow(); return true; });
   handle('float:hide', () => { if (floatWindow && !floatWindow.isDestroyed()) floatWindow.hide(); return true; });

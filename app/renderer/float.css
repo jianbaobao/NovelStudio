@@ -30,6 +30,11 @@ button { font-family: inherit; cursor: pointer; }
 .fbtn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .fbtn-close:hover { background: rgba(244, 113, 116, .15); color: var(--danger); }
 .fbtn-send { width: 40px; height: 40px; background: var(--accent); color: #fff; border-radius: 10px; flex: 0 0 auto; }
+
+/* 紧凑模式：只显示标题栏 */
+body.compact .float-main, body.compact .float-panel, body.compact .float-input-wrap { display: none; }
+body.compact .float-titlebar { border-bottom: none; }
+body.compact .float-app { cursor: default; }
 .fbtn-send:hover { filter: brightness(1.1); }
 .fbtn-send:disabled { opacity: .5; cursor: not-allowed; }
 
