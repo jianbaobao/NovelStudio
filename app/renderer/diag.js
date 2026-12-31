@@ -34,6 +34,22 @@
   var settingsBtn = document.getElementById('diagSettings');
   if (settingsBtn) settingsBtn.onclick = function () { hide(); if (typeof switchView === 'function') switchView('settings'); };
 
+  document.getElementById('diagBackupBtn').onclick = async function () {
+    try {
+      var b = await invoke('data:backup', {});
+      if (b && b.canceled) return;
+      toast('备份完成：' + (b && b.file) + '（' + (b && b.size ? Math.round(b.size / 1048576) : 0) + ' MB）', 'ok');
+    } catch (e) { toast('备份失败：' + e.message, 'err'); }
+  };
+  document.getElementById('diagRestoreBtn').onclick = async function () {
+    if (!confirm('恢复备份会覆盖当前数据，并自动重启应用。确定继续？')) return;
+    try {
+      var r = await invoke('data:restore', {});
+      if (r && r.canceled) return;
+      toast('已恢复，应用即将重启…', 'ok');
+    } catch (e) { toast('恢复失败：' + e.message, 'err'); }
+  };
+
   document.getElementById('diagEnv').onclick = async function () {
     try {
       var items = await invoke('diag:run', {});

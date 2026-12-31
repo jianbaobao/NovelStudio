@@ -78,6 +78,7 @@ function createFloatWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
+      devTools: !app.isPackaged,
     },
   });
   floatWindow.loadFile(path.join(RENDERER, 'float.html'));
@@ -393,6 +394,7 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
+      devTools: !app.isPackaged,
     },
   });
   mainWindow.loadFile(path.join(RENDERER, 'index.html'));
@@ -430,6 +432,8 @@ function createMainWindow() {
   });
   mainWindow.on('closed', () => { mainWindow = null; });
 
+  // 商用安全：主窗口禁止导航到应用外页面（只允许 file:// 本地页面）
+  try { mainWindow.webContents.on('will-navigate', (e, url) => { if (!/^file:/i.test(String(url || ''))) e.preventDefault(); }); } catch (e) {}
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
@@ -448,6 +452,7 @@ function createDbWindow() {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      devTools: !app.isPackaged,
     },
   });
   dbWindow.loadFile(path.join(RENDERER, 'db.html'));
@@ -498,6 +503,53 @@ function registerIpc() {
   handle('ai:setBudget', (p) => { const b = Math.max(0, Math.floor(Number((p && p.budget) || 0))); ctx.settings.patch({ ai: Object.assign({}, ctx.settings.get('ai'), { monthlyTokenBudget: b }) }); return (ctx.costGuard && ctx.costGuard.stats()) || { budget: b }; });
 
   // —— AI 诊断：打开数据目录 / 收集环境并请 AI 分析 ——
+  // —— 数据一键备份 / 恢复（tar 打包，排除日志与 Chromium 缓存）——
+  const run = (cmd, args) => new Promise((resolve, reject) => {
+    const cp = require('child_process').spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    cp.stderr.on('data', (d) => { err += String(d); });
+    cp.on('error', reject);
+    cp.on('close', (code) => { if (code === 0) resolve(); else reject(new Error((err || ('退出码 ' + code)).slice(0, 300))); });
+  });
+  handle('data:backup', async () => {
+    const name = '墨引备份-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.zip';
+    const res = await dialog.showSaveDialog(mainWindow || floatWindow, {
+      title: '保存数据备份', defaultPath: path.join(app.getPath('documents'), name),
+      filters: [{ name: 'Zip 备份', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    const zip = res.filePath;
+    try { await run('tar', ['-a', '-c', '-f', zip, '-C', ctx.dir, '--exclude=logs', '--exclude=_chromium', '.']); }
+    catch (e) { throw new Error('备份失败：' + e.message); }
+    const st = require('fs').statSync(zip);
+    ctx.logger.ok('backup', '已备份数据到 ' + zip + '（' + Math.round(st.size / 1048576) + ' MB）');
+    return { file: zip, size: st.size };
+  });
+  handle('data:restore', async () => {
+    const res = await dialog.showOpenDialog(mainWindow || floatWindow, {
+      title: '选择备份文件', properties: ['openFile'],
+      filters: [{ name: 'Zip 备份', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return { canceled: true };
+    const zip = res.filePaths[0];
+    const os = require('os');
+    const tmp = path.join(os.tmpdir(), 'moyin-restore-' + Date.now());
+    require('fs').mkdirSync(tmp, { recursive: true });
+    try { await run('tar', ['-xf', zip, '-C', tmp]); }
+    catch (e) { try { require('fs').rmSync(tmp, { recursive: true, force: true }); } catch (e2) {} throw new Error('解压失败：' + e.message); }
+    if (!require('fs').existsSync(path.join(tmp, 'settings.json'))) {
+      try { require('fs').rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+      throw new Error('备份文件无效（缺少 settings.json）');
+    }
+    // 现有数据先挪到 .pre-restore，再换上新数据，随后自动重启生效
+    const bak = ctx.dir + '.pre-restore-' + Date.now();
+    try { require('fs').renameSync(ctx.dir, bak); } catch (e) {}
+    try { require('fs').renameSync(tmp, ctx.dir); } catch (e) {}
+    ctx.logger.ok('backup', '已恢复备份，即将重启应用');
+    setTimeout(function () { try { app.relaunch(); app.exit(0); } catch (e) {} }, 600);
+    return { restored: true };
+  });
+
   handle('diag:ai', async () => {
     const parts = [];
     parts.push('应用版本：' + app.getVersion());
