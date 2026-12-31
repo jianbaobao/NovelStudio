@@ -528,13 +528,22 @@ function registerIpc() {
       parts.push('API Key 存储：' + (String(rawKey).indexOf('enc:') === 0 ? 'safeStorage 加密' : '未加密'));
     } catch (e) {}
     const ctxText = parts.join('\n');
-    const r2 = await ctx.ai.chat({
-      system: '你是 NovelStudio（墨引）桌面应用的环境诊断助手。根据用户提供的运行环境信息，用简体中文分条回答：1) 问题点（如有）；2) 可能原因；3) 可操作的修复步骤。面向非技术用户，简洁。',
-      prompt: '请诊断以下运行环境，并给出修复建议：\n\n' + ctxText,
-      temperature: 0.3,
-      maxTokens: 1200,
-    });
-    return { text: (r2 && r2.text) || '(AI 未返回内容)' };
+    // 未配置 AI Key / 未就绪：回退为本地环境报告，避免硬失败（诊断入口任何状态下都可用）
+    if (!ctx.ai.apiReady) {
+      return { text: '（AI 未配置或未就绪，以下为本地环境报告）\n\n' + ctxText + '\n\n提示：到「设置」配置 AI 服务商与 Key 后，再点「AI 诊断」可获得 AI 分析的修复建议；当前可直接用「环境自检」查看关键项。' };
+    }
+    try {
+      const r2 = await ctx.ai.chat({
+        system: '你是 NovelStudio（墨引）桌面应用的环境诊断助手。根据用户提供的运行环境信息，用简体中文分条回答：1) 问题点（如有）；2) 可能原因；3) 可操作的修复步骤。面向非技术用户，简洁。',
+        prompt: '请诊断以下运行环境，并给出修复建议：\n\n' + ctxText,
+        temperature: 0.3,
+        maxTokens: 1200,
+      });
+      return { text: (r2 && r2.text) || '(AI 未返回内容)' };
+    } catch (e) {
+      // AI 调用失败（网络/Key 无效/超限）也回退为本地报告 + 错误说明
+      return { text: '（AI 分析失败：' + e.message + '）\n\n' + ctxText + '\n\n提示：请检查 AI 服务商配置与网络，或先用「环境自检」。' };
+    }
   });
 
   // —— 内置 OTA 升级 ——
