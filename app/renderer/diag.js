@@ -1,0 +1,58 @@
+'use strict';
+
+/* ==================== AI 诊断 ==================== */
+(function initDiag() {
+  var mask = document.getElementById('diagMask');
+  var result = document.getElementById('diagResult');
+  var resultTitle = document.getElementById('diagResultTitle');
+  var resultText = document.getElementById('diagResultText');
+  var runBtn = document.getElementById('diagRun');
+  if (!mask || !runBtn) return;
+
+  function show() { mask.hidden = false; }
+  function hide() { mask.hidden = true; }
+  function setResult(title, text) {
+    resultTitle.textContent = title;
+    resultText.textContent = text || '';
+    result.hidden = false;
+  }
+
+  var btn = document.getElementById('agentDiag');
+  if (btn) btn.onclick = show;
+  document.getElementById('diagClose').onclick = hide;
+  mask.addEventListener('click', function (e) { if (e.target === mask) hide(); });
+
+  document.getElementById('diagTutorial').onclick = function () {
+    invoke('app:openExternal', { url: 'https://github.com/jianbaobao/NovelStudio/blob/main/README.md' }).catch(function (e) { toast('打开失败：' + e.message, 'err'); });
+  };
+  document.getElementById('diagBackup').onclick = function () {
+    invoke('app:openDataDir', {}).then(function () { toast('已打开数据目录', 'ok'); }).catch(function (e) { toast('打开失败：' + e.message, 'err'); });
+  };
+
+  document.getElementById('diagEnv').onclick = async function () {
+    try {
+      var items = await invoke('diag:run', {});
+      var lines = items.map(function (it) { return (it.ok ? '[OK] ' : '[!] ') + it.name + '：' + it.detail; });
+      var bad = items.filter(function (it) { return !it.ok; });
+      setResult('环境自检（' + (items.length - bad.length) + '/' + items.length + ' 通过）', lines.join('\n'));
+    } catch (e) { setResult('环境自检', '失败：' + e.message); }
+  };
+
+  runBtn.onclick = async function () {
+    if (runBtn.disabled) return;
+    runBtn.disabled = true;
+    try {
+      setResult('AI 诊断', '正在收集环境信息并请 AI 分析…（可能需要十几秒）');
+      var r = await invoke('diag:ai', {});
+      setResult('AI 诊断结果', (r && r.text) || '(AI 未返回内容)');
+    } catch (e) {
+      setResult('AI 诊断', '诊断失败：' + e.message);
+    } finally {
+      runBtn.disabled = false;
+    }
+  };
+
+  document.getElementById('diagCopy').onclick = function () {
+    navigator.clipboard.writeText(resultText.textContent || '').then(function () { toast('已复制', 'ok'); }).catch(function () {});
+  };
+})();

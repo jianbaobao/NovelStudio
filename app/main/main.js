@@ -496,6 +496,46 @@ function registerIpc() {
   handle('ai:cost', () => (ctx.costGuard && ctx.costGuard.stats()) || { enabled: false, used: 0, budget: 0, calls: 0, over: false });
   handle('ai:setBudget', (p) => { const b = Math.max(0, Math.floor(Number((p && p.budget) || 0))); ctx.settings.patch({ ai: Object.assign({}, ctx.settings.get('ai'), { monthlyTokenBudget: b }) }); return (ctx.costGuard && ctx.costGuard.stats()) || { budget: b }; });
 
+  // —— AI 诊断：打开数据目录 / 收集环境并请 AI 分析 ——
+  handle('diag:ai', async () => {
+    const parts = [];
+    parts.push('应用版本：' + app.getVersion());
+    parts.push('系统：' + process.platform + ' ' + process.arch);
+    try {
+      const prov = await (ctx.ai.current && ctx.ai.current());
+      if (prov) parts.push('AI 服务商：' + (prov.name || prov.provider || '未配置') + ' · 模型：' + (prov.model || '未配置') + ' · Key：' + (prov.hasKey ? '已配置' : '缺失') + ' · 就绪：' + (prov.apiReady ? '是' : '否'));
+      else parts.push('AI 服务商：未配置');
+    } catch (e) { parts.push('AI 服务商：读取失败 ' + e.message); }
+    if (ctx.svc) {
+      const k = ctx.svc.knowledge, a = ctx.svc.ai;
+      parts.push('知识库服务：' + (k && k.ok ? ('就绪 :' + k.port) : '未就绪（走进程内兜底）'));
+      parts.push('AI 服务：' + (a && a.ok ? ('就绪 :' + a.port) : '未就绪（走进程内兜底）'));
+    }
+    try {
+      const fsx = require('fs');
+      const logsDir = path.join(ctx.dir, 'logs');
+      const files = fsx.existsSync(logsDir) ? fsx.readdirSync(logsDir).filter(function (x) { return x.endsWith('.log'); }).sort().reverse() : [];
+      if (files[0]) {
+        const raw = fsx.readFileSync(path.join(logsDir, files[0]), 'utf8');
+        const lines = raw.split(/\r?\n/).filter(function (x) { return x.trim(); }).slice(-30);
+        parts.push('最近日志（' + files[0] + '）：');
+        parts.push(lines.join('\n'));
+      }
+    } catch (e) {}
+    try {
+      const rawKey = (ctx.settings.data && ctx.settings.data.ai && ctx.settings.data.ai.apiKey) || '';
+      parts.push('API Key 存储：' + (String(rawKey).indexOf('enc:') === 0 ? 'safeStorage 加密' : '未加密'));
+    } catch (e) {}
+    const ctxText = parts.join('\n');
+    const r2 = await ctx.ai.chat({
+      system: '你是 NovelStudio（墨引）桌面应用的环境诊断助手。根据用户提供的运行环境信息，用简体中文分条回答：1) 问题点（如有）；2) 可能原因；3) 可操作的修复步骤。面向非技术用户，简洁。',
+      prompt: '请诊断以下运行环境，并给出修复建议：\n\n' + ctxText,
+      temperature: 0.3,
+      maxTokens: 1200,
+    });
+    return { text: (r2 && r2.text) || '(AI 未返回内容)' };
+  });
+
   // —— 内置 OTA 升级 ——
   handle('quality:check', (p) => require('../quality/check.js').checkChapter(p || {}));
   handle('update:check', async (p) => ctx.updater.check(!!(p && p.force)));
