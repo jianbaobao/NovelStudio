@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Tray, Menu, nativeImage, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -39,6 +39,7 @@ const isMac = process.platform === 'darwin';
 
 let mainWindow = null;
 let dbWindow = null;
+let floatWindow = null;
 let browser = null;
 let tray = null;
 let trayTip = '墨引 · AI 小说工坊';
@@ -52,6 +53,60 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+// ============ 全局 AI 浮窗 ============
+function createFloatWindow() {
+  if (floatWindow && !floatWindow.isDestroyed()) return floatWindow;
+  const saved = (ctx && ctx.settings && ctx.settings.get('ui.floatBounds')) || {};
+  floatWindow = new BrowserWindow({
+    width: Math.max(320, saved.width || 400),
+    height: Math.max(380, saved.height || 560),
+    x: saved.x, y: saved.y,
+    minWidth: 300, minHeight: 360,
+    frame: false,           // 无边框：自绘标题栏拖动
+    transparent: false,
+    backgroundColor: '#0d1018',
+    resizable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    title: '墨引 AI 浮窗',
+    icon: path.join(RENDERER, 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  floatWindow.loadFile(path.join(RENDERER, 'float.html'));
+  floatWindow.setAlwaysOnTop(true, 'floating');
+  floatWindow.once('ready-to-show', () => { try { floatWindow.show(); floatWindow.focus(); } catch (e) {} });
+  const persist = () => {
+    try {
+      if (!floatWindow || floatWindow.isDestroyed() || !ctx) return;
+      const b = floatWindow.getBounds();
+      ctx.settings.patch({ ui: { floatBounds: b } });
+    } catch (e) {}
+  };
+  floatWindow.on('resize', persist);
+  floatWindow.on('move', persist);
+  floatWindow.on('closed', () => { floatWindow = null; });
+  return floatWindow;
+}
+
+function showFloatWindow() {
+  if (!floatWindow || floatWindow.isDestroyed()) { createFloatWindow(); return; }
+  try { floatWindow.show(); floatWindow.setAlwaysOnTop(true, 'floating'); floatWindow.focus(); } catch (e) {}
+}
+
+function toggleFloatWindow() {
+  if (floatWindow && !floatWindow.isDestroyed() && floatWindow.isVisible()) {
+    try { floatWindow.hide(); } catch (e) {}
+  } else {
+    showFloatWindow();
+  }
 }
 function updateTrayTip(text) {
   trayTip = text || trayTip;
@@ -72,6 +127,7 @@ function ensureTray() {
         { label: '显示主窗口', click: () => showMainWindow() },
         { label: '隐藏窗口（继续后台运行）', click: () => { try { mainWindow && mainWindow.hide(); } catch (e) {} } },
         { type: 'separator' },
+        { label: 'AI 浮窗', click: () => toggleFloatWindow() },
         { label: trayTip, enabled: false },
         { type: 'separator' },
         { label: '退出墨引', click: () => { isQuitting = true; app.quit(); } },
@@ -1007,6 +1063,12 @@ function registerIpc() {
     handle('agent:cancel', () => { ctx.agent.cancel(); return true; });
   }
 
+  // —— 全局 AI 浮窗 ——
+  handle('float:show', () => { showFloatWindow(); return true; });
+  handle('float:toggle', () => { toggleFloatWindow(); return true; });
+  handle('float:hide', () => { if (floatWindow && !floatWindow.isDestroyed()) floatWindow.hide(); return true; });
+  handle('float:isOpen', () => !!(floatWindow && !floatWindow.isDestroyed() && floatWindow.isVisible()));
+
   // —— 自动把内核能力暴露为 IPC 通道 kernel:list / kernel:approvals / kernel:resolveApproval / kernel:call:<id> ——
   // —— 控制中心：kernel:policy / kernel:setAiEnabled / kernel:setEnabled / kernel:setDanger ——
   (function exposeKernelChannels() {
@@ -1071,6 +1133,11 @@ app.whenReady().then(async () => {
   try { await bootstrap(); } catch (e) { if (ctx && ctx.logger) ctx.logger.error('boot', e.message); }
   registerIpc();
   createMainWindow();
+  // 全局快捷键：随时唤起 / 收起 AI 浮窗（应用在前台或后台都能用）
+  try {
+    const ok = globalShortcut.register('CommandOrControl+Shift+A', () => { try { toggleFloatWindow(); } catch (e) {} });
+    if (!ok) { /* 快捷键被占用则跳过，仍可用托盘/按钮 */ }
+  } catch (e) {}
   if (backgroundEnabled() && !isE2EArg && !process.env.NS_E2E && !process.env.NS_BG_PROBE && process.env.NS_NO_TRAY !== '1') {
     ensureTray();
   }
@@ -1877,4 +1944,4 @@ function logCrash(kind, err) {
 }
 process.on('uncaughtException', (e) => logCrash('uncaught', e));
 process.on('unhandledRejection', (e) => logCrash('rejection', e));
-app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (ctx && ctx.svc) require('../services/manager.js').stopAll(ctx.svc); } catch (e) {} });
+app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (floatWindow && !floatWindow.isDestroyed()) floatWindow.destroy(); } catch (e) {} try { if (globalShortcut) globalShortcut.unregisterAll(); } catch (e) {} try { if (ctx && ctx.svc) require('../services/manager.js').stopAll(ctx.svc); } catch (e) {} });

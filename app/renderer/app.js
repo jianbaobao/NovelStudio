@@ -2339,6 +2339,9 @@ boot().catch(e => { document.body.innerHTML = '<pre style="color:#f88;padding:20
     toast('日志已复制', 'ok');
   };
 
+  var btnFloat = document.getElementById('agentFloat');
+  if (btnFloat) btnFloat.onclick = function () { invoke('float:show', {}).then(function () { toast('AI 浮窗已打开（Ctrl/⌘+Shift+A 唤起）', 'ok'); }).catch(function (e) { toast('打开浮窗失败：' + e.message, 'err'); }); };
+
   window.__agentApprove = async function (id, approved) {
     try {
       await invoke('kernel:resolveApproval', { id: id, approved: approved });
