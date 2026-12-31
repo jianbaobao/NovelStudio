@@ -38,7 +38,7 @@ function createAiAdapter(client, settings) {
     listModels: function (override) {
       return client.get('/models', override ? { provider: override } : undefined);
     },
-    current: function () { return null; }, // 远程服务不暴露 provider 明细，自检据此报「未配置」
+    current: async function () { try { return await client.get('/provider'); } catch (e) { return null; } }, // 远程服务经 /provider 返回脱敏明细
     test: function (provider) { return client.post('/test', provider ? { provider: provider } : {}); },
     plan: async function (p) {
       const d = await client.post('/plan', stripCallbacks(p));

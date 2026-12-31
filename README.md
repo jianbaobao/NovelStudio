@@ -673,6 +673,16 @@ Electron 应用常被误报。把 `node_modules/electron/dist` 加入信任目�
 
 ---
 
+## 商用部署配置
+
+以下配置都在 `settings.json`（用户数据目录 `%APPDATA%/novelstudio`）或构建环境变量里：
+
+- **代码签名（Windows 分发去 SmartScreen 警告）**：提供代码签名证书后 electron-builder 自动启用。用环境变量 `CSC_LINK`（证书路径/URL）+ `CSC_KEY_PASSWORD`，或 `package.json` 的 `build.win.certificateFile` 指向 `.pfx`。未签名包会有「未知发布者」提示，商用建议购买 EV 证书。
+- **崩溃远程上报（可选）**：`settings.json` 设置 `"crash": { "reportUrl": "https://your-crash-endpoint" }`（留空关闭）。崩溃时 POST 匿名数据：app/version/platform/arch/message/stack/date。
+- **AI 成本护栏**：`settings.json` 设置 `"ai": { "monthlyTokenBudget": 5000000 }`（token/月，0 或留空 = 不限）。达到上限后拒绝新的 AI 调用；用量在「AI 浮窗 → 控制中心 → 本月 AI 用量」查看并可调预算。
+
+---
+
 ## 相关文档
 
 - 详细手册（settings.json 字段表 / 任务类型 / 训练库导入与分类规则 / 故障排查）：[`docs/使用手册.md`](docs/使用手册.md)

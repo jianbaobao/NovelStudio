@@ -90,6 +90,29 @@ async function loadPolicy() {
   catch (e) { policyBox.innerHTML = '<div class="f-muted">加载失败</div>'; }
 }
 
+async function loadCost() {
+  const line = $('#floatCostLine'), box = $('#floatBudget');
+  try {
+    const c = await invoke('ai:cost', {});
+    if (line) line.textContent = c.enabled
+      ? (c.used + ' / ' + c.budget + ' tokens（' + c.calls + ' 次）' + (c.over ? ' · 已超限！' : ''))
+      : (c.used + ' tokens · 未设上限');
+    if (box && !box.dataset.editing) box.value = c.budget || '';
+  } catch (e) { if (line) line.textContent = '不可用'; }
+}
+
+async function saveBudget() {
+  const box = $('#floatBudget');
+  if (!box) return;
+  box.dataset.editing = '1';
+  try {
+    const b = Math.max(0, Math.floor(Number(box.value) || 0));
+    await invoke('ai:setBudget', { budget: b });
+    await loadCost();
+  } catch (e) { alert('保存预算失败：' + e.message); }
+  delete box.dataset.editing;
+}
+
 async function runAgent() {
   const q = input.value.trim();
   if (!q || state.busy) return;
@@ -143,6 +166,7 @@ document.querySelectorAll('.ftab').forEach(function (tab) {
     paneCaps.hidden = name !== 'caps';
     paneCtrl.hidden = name !== 'ctrl';
     paneAppr.hidden = name !== 'appr';
+    if (name === 'ctrl') loadCost();
     if (name === 'caps') loadCaps();
     else if (name === 'ctrl') loadPolicy();
     else if (name === 'appr') refreshApprovals();
@@ -189,4 +213,8 @@ refreshApprovals();
 setInterval(refreshApprovals, 5000);
 
 // 唤起时刷新
-window.addEventListener('focus', function () { loadCaps(); refreshApprovals(); loadPolicy(); });
+var budgetSave = $('#floatBudgetSave');
+if (budgetSave) budgetSave.onclick = saveBudget;
+var budgetInput = $('#floatBudget');
+if (budgetInput) budgetInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveBudget(); } });
+window.addEventListener('focus', function () { loadCaps(); refreshApprovals(); loadPolicy(); loadCost(); });

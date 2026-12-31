@@ -76,6 +76,21 @@ function createApp(deps) {
           const r = await ai.listModels();
           data = Array.isArray(r) ? r : (r && Array.isArray(r.models) ? r.models : []);
         }
+      } else if (routeKey === 'GET /provider') {
+        // 返回当前服务商配置（脱敏 apiKey），供自检/设置界面显示
+        try {
+          const cfg = settings.get('ai') || {};
+          const cur = (Array.isArray(cfg.providers) ? cfg.providers : []).find(function (p) { return p.id === cfg.provider; }) || (Array.isArray(cfg.providers) ? cfg.providers[0] : null) || {};
+          data = {
+            provider: cur.id || cfg.provider || '',
+            name: cur.name || cfg.providerName || '',
+            model: cur.model || cfg.model || '',
+            baseUrl: cur.baseUrl || cfg.baseUrl || '',
+            protocol: cur.protocol || cfg.protocol || 'openai',
+            hasKey: !!(cur.apiKey || cfg.apiKey),
+            apiReady: !!ai.apiReady,
+          };
+        } catch (e) { data = { provider: '', name: '', model: '', baseUrl: '', protocol: 'openai', hasKey: false, apiReady: !!ai.apiReady }; }
       } else if (routeKey === 'POST /test') {
         const body = await readBody(req);
         data = await ai.test(body.provider);

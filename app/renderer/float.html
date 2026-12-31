@@ -43,6 +43,14 @@
             <label class="fswitch"><input type="checkbox" id="floatGlobalSwitch"><span class="fslider"></span></label>
           </div>
           <div class="ctrl-policy" id="floatPolicy">加载中…</div>
+          <div class="ctrl-cost">
+            <div class="ctrl-info"><b>本月 AI 用量</b><span id="floatCostLine">—</span></div>
+            <div class="ctrl-cost-input">
+              <span>预算(tokens/月)</span>
+              <input type="number" id="floatBudget" min="0" step="100000" placeholder="0=不限">
+              <button id="floatBudgetSave">保存</button>
+            </div>
+          </div>
         </div>
         <div class="float-tabpane" id="pane-appr" hidden><div class="f-muted">暂无审批</div></div>
       </div>

@@ -188,10 +188,10 @@ async function bootstrap() {
   let svc = null;
   let ai = null, training = null, knowledge = null;
   try {
-    const { startAll } = require('../services/manager.js');
+    const { startAll } = require('../../services/manager.js');
     const svcResult = await startAll(dir, { knowledge: { healthMs: 3000 }, ai: { healthMs: 3000, env: { NS_AI_APIKEY: aiKeyPlain } } });
     if (svcResult && svcResult.knowledge && svcResult.knowledge.ok && svcResult.ai && svcResult.ai.ok) {
-      const { createAiAdapter, createTrainingAdapter, createKnowledgeAdapter } = require('../services/adapters.js');
+      const { createAiAdapter, createTrainingAdapter, createKnowledgeAdapter } = require('../../services/adapters.js');
       ai = createAiAdapter(svcResult.ai.client, settings);
       training = createTrainingAdapter(svcResult.knowledge.client);
       knowledge = createKnowledgeAdapter(svcResult.knowledge.client);
@@ -207,11 +207,33 @@ async function bootstrap() {
     svc = null;
   }
 
+  // —— AI 成本护栏：按月 token 预算，超限拒绝新调用；每次调用后累计用量 ——
+  let costGuard = null;
+  try {
+    const { createCostGuard } = require('../../services/costguard.js');
+    costGuard = createCostGuard(settings, logger);
+    if (ai && costGuard) {
+      const wrapAi = (name) => {
+        const orig = ai[name];
+        if (typeof orig !== 'function') return;
+        ai[name] = async function () {
+          const g = costGuard.check();
+          if (!g.ok) throw new Error(g.error);
+          const out = await orig.apply(this, arguments);
+          const usage = (out && out.usage) || ai.lastUsage || null;
+          costGuard.record(usage);
+          return out;
+        };
+      };
+      ['chat', 'chatTools', 'plan', 'chapter', 'analyzeMaterial'].forEach(wrapAi);
+    }
+  } catch (e) { logger.warn('cost', '成本护栏未启用：' + e.message); }
+
   const writer = new Writer({ ai, projects, training, knowledge, settings, logger });
   const publisher = new Publisher({ settings, projects, logger, shotDir: path.join(dir, 'shots') });
   const deps = {
     logger, settings, projects, training, knowledge, ai, writer, publisher, updater, dir,
-    svc: svc,
+    svc: svc, costGuard: costGuard,
     getDriver: getDriver,
   };
   const runner = new JobRunner(deps);
@@ -470,6 +492,9 @@ function registerIpc() {
   handle('ai:presets', () => require('../ai/providers.js').PRESETS);
   handle('ai:test', async (p) => ctx.ai.test(p && p.provider));
   handle('ai:models', async (p) => ctx.ai.listModels(p && p.provider));
+  // —— AI 成本护栏 ——
+  handle('ai:cost', () => (ctx.costGuard && ctx.costGuard.stats()) || { enabled: false, used: 0, budget: 0, calls: 0, over: false });
+  handle('ai:setBudget', (p) => { const b = Math.max(0, Math.floor(Number((p && p.budget) || 0))); ctx.settings.patch({ ai: Object.assign({}, ctx.settings.get('ai'), { monthlyTokenBudget: b }) }); return (ctx.costGuard && ctx.costGuard.stats()) || { budget: b }; });
 
   // —— 内置 OTA 升级 ——
   handle('quality:check', (p) => require('../quality/check.js').checkChapter(p || {}));
@@ -1032,8 +1057,8 @@ function registerIpc() {
 
     // 3) AI 配置完整性（不实际请求，避免花钱）
     try {
-      const prov = ctx.ai.current && ctx.ai.current();
-      const ok = !!(prov && prov.baseUrl && prov.model && (prov.apiKey || prov.protocol === 'offline' || /ollama|localhost|127.0.0.1/.test(String(prov.baseUrl))));
+      const prov = await (ctx.ai.current && ctx.ai.current());
+      const ok = !!(prov && prov.baseUrl && prov.model && (prov.hasKey || prov.protocol === 'offline' || /ollama|localhost|127.0.0.1/.test(String(prov.baseUrl))));
       add('AI 服务配置', ok, prov ? (prov.name + ' · ' + prov.model + (ok ? '' : '（缺 Key 或地址，将走离线引擎）')) : '未配置');
     } catch (e) { add('AI 服务配置', false, e.message); }
 
@@ -1972,7 +1997,32 @@ function logCrash(kind, err) {
   const msg = '[' + kind + '] ' + (err && err.stack ? err.stack : String(err));
   try { if (ctx && ctx.logger) ctx.logger.error('crash', msg.slice(0, 2000)); } catch (e) {}
   console.error('NS_CRASH ' + msg);
+  reportCrash(kind, err);
+}
+
+/** 崩溃远程上报（opt-in）：settings.crash.reportUrl 非空才上报，匿名/脱敏，fire-and-forget。 */
+function reportCrash(kind, err) {
+  try {
+    if (!ctx || !ctx.settings) return;
+    const url = ctx.settings.get('crash.reportUrl', '');
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    const payload = {
+      app: 'novelstudio',
+      version: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      kind: String(kind || 'unknown'),
+      message: String((err && err.message) || err || '').slice(0, 500),
+      stack: String((err && err.stack) || err || '').slice(0, 4000),
+      date: new Date().toISOString(),
+    };
+    const ctrl = new AbortController();
+    const timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 5000);
+    fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ctrl.signal })
+      .catch(function () {})
+      .finally(function () { clearTimeout(timer); });
+  } catch (e) {}
 }
 process.on('uncaughtException', (e) => logCrash('uncaught', e));
 process.on('unhandledRejection', (e) => logCrash('rejection', e));
-app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (floatWindow && !floatWindow.isDestroyed()) floatWindow.destroy(); } catch (e) {} try { if (globalShortcut) globalShortcut.unregisterAll(); } catch (e) {} try { if (ctx && ctx.svc) require('../services/manager.js').stopAll(ctx.svc); } catch (e) {} });
+app.on('before-quit', () => { try { if (browser) browser.destroy(); } catch (e) {} try { if (floatWindow && !floatWindow.isDestroyed()) floatWindow.destroy(); } catch (e) {} try { if (globalShortcut) globalShortcut.unregisterAll(); } catch (e) {} try { if (ctx && ctx.svc) require('../../services/manager.js').stopAll(ctx.svc); } catch (e) {} });
